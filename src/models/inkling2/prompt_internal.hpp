@@ -196,8 +196,23 @@ private:
     // as two FP4 terms (its rounding and the rounding of the rest, E4M3 scales per 16 under one token scale, about 8 bits;
     // one FP4 term costs KLD 0.0025 -> 0.0041), both through each weight fragment on one fp32 chain. Gate/up from the token
     // planes into H as the softcapped SwiGLU, H rounded per expert tile, then down into the pairs' rows.
+#if BASALT_CUDA_CC >= 100
     bool fp4_shape() const { return g_.n_embd == 2304 && g_.n_ff_exp == 1152 && g_.n_expert <= 1024; }
     bool mxfp8_shape() const { return g_.n_embd % 128 == 0 && g_.n_ff_exp % 128 == 0 && g_.n_expert <= 1024; }
+#elif BASALT_CUDA_CC >= 86
+    static bool ada_fp4_enabled() {
+        static const bool on = []() {
+            const char* v = std::getenv("BASALT_ADA_FP4_PREFILL");
+            return !v || std::string(v) != "0";
+        }();
+        return on;
+    }
+    bool fp4_shape() const { return g_.n_embd % 64 == 0 && g_.n_ff_exp % 64 == 0 && g_.n_expert <= 1024 && ada_fp4_enabled(); }
+    bool mxfp8_shape() const { return false; }
+#else
+    bool fp4_shape() const { return false; }
+    bool mxfp8_shape() const { return false; }
+#endif
     bool experts_mxfp8(const LayerWeights& w, int n, int rows);
     bool experts_fp4(const LayerWeights& w, int n, int rows);
 
