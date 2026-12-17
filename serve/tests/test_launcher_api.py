@@ -164,6 +164,14 @@ class LauncherApiTest(unittest.TestCase):
         self.assertFalse(self.router.stop_requested.is_set())
         self.assertTrue(self.router.stop_requested.wait(2.0))
 
+    def test_apply_rejects_foreign_origins(self):
+        self.save("big", 65536)
+        code, _ = self.request("/api/launcher/apply", {"profile": "big", "confirm": True},
+                               headers={"Origin": "http://evil.example"})
+        self.assertEqual(code, 403)
+        self.assertFalse((launcher.state_dir(self.root) / "config-big.json").exists())
+        self.assertFalse(self.router.stop_requested.is_set())
+
     def test_apply_when_already_applied(self):
         self.save("now", 32768)                                # the context the server already runs
         launcher.set_active("now", root=self.root)
