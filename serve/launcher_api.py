@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 
 from serve import agents, launcher
+from serve.check_updates import check_updates
 from serve.engine.errors import ServerStarting
 
 RESTART_DELAY_S = 0.3   # let the reply reach the client before the server begins to stop
@@ -58,6 +59,10 @@ class LauncherApi:
         return {"status": "ok", "max_context": shown.engine.max_context, "model": shown.model,
                 "loaded": shown.loaded(), "loading": shown.loading,
                 "percent": load.get("percent") if load else None}
+
+    def updates(self, refresh: bool = False) -> dict:
+        """The fork's latest release against this version, from the cache when it is fresh."""
+        return check_updates(refresh=refresh, root=self.root)
 
     def _opencode(self) -> dict:
         path = agents.opencode_config_path()

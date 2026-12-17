@@ -561,6 +561,11 @@ def make_handler(target: Service | Router, root=None, launcher_api=None):
                 if not self._authorized():
                     return
                 self._json(200, launcher_api.state())
+            elif path == "/api/launcher/updates":
+                if not self._authorized():
+                    return
+                refresh = parse_qs(urlsplit(self.path).query).get("refresh", ["0"])[0] not in ("", "0")
+                self._json(200, launcher_api.updates(refresh=refresh))
             if path == "/metrics":
                 if self._authorized():
                     qs = parse_qs(urlsplit(self.path).query)
