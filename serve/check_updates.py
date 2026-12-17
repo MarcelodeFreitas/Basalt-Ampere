@@ -63,13 +63,24 @@ def local_version():
         return None
 
 
+_VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+)*)")
+
+
+def _version_of(tag):
+    """The leading dotted number of a tag: "v0.8.0-ada.2" -> (0, 8, 0); None when it has none.
+    git describe's "-N-g<hash>" distance needs no stripping: it follows the numbers, never precedes."""
+    m = _VERSION_RE.match(str(tag or ""))
+    return tuple(int(p) for p in m.group(1).split(".")) if m else None
+
+
 def newer(latest, local) -> bool:
-    """A release tag the local version is not: git describe's "-N-g<hash>" distance suffix is no
-    part of the version either. An unknown side compares as equal — no badge on a guess."""
-    if not latest or not local:
+    """True when the release tag is a strictly newer version than the local one. A local ahead of
+    the release is no update, and a side without a version number compares as not-newer — no
+    badge on a guess."""
+    a, b = _version_of(latest), _version_of(local)
+    if a is None or b is None:
         return False
-    base = re.sub(r"-\d+-g[0-9a-fA-F]+$", "", str(local))
-    return base != str(latest)
+    return a > b
 
 
 def _read(path: Path):

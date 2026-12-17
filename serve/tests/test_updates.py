@@ -54,6 +54,28 @@ class CheckUpdatesTest(unittest.TestCase):
                             local="v0.7.2-23-gabc1234")
         self.assertTrue(res["available"])
 
+    def test_a_local_ahead_of_the_release_is_not_an_update(self):
+        res = check_updates(fetch=lambda: release("v0.7.2"), refresh=True, root=self.root, local="v0.9.0")
+        self.assertFalse(res["available"])
+
+    def test_tag_suffixes_compare_by_their_numbers(self):
+        # the fork's tags carry suffixes ("v0.7.2-ada.6"): the leading numbers decide, the suffix does not
+        res = check_updates(fetch=lambda: release("v0.7.3-ada.1"), refresh=True, root=self.root,
+                            local="v0.7.2-ada.6")
+        self.assertTrue(res["available"])
+        res = check_updates(fetch=lambda: release("v0.7.2-ada.6"), refresh=True, root=self.root,
+                            local="v0.7.2-ada.6")
+        self.assertFalse(res["available"])
+        res = check_updates(fetch=lambda: release("v0.7.2-ada.6"), refresh=True, root=self.root,
+                            local="v0.7.2-ada.6-3-gdeadbee")
+        self.assertFalse(res["available"])
+
+    def test_a_versionless_side_never_shows_a_badge(self):
+        res = check_updates(fetch=lambda: release("v0.8.0"), refresh=True, root=self.root, local="deadbee")
+        self.assertFalse(res["available"])
+        res = check_updates(fetch=lambda: release("nonsense"), refresh=True, root=self.root, local="v0.7.2")
+        self.assertFalse(res["available"])
+
     def test_a_failing_fetch_falls_back_to_the_cache(self):
         check_updates(fetch=lambda: release("v0.7.2"), refresh=True, root=self.root, local="v0.7.2")
 
