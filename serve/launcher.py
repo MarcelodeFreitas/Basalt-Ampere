@@ -9,7 +9,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
+import socket
+import subprocess
+import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -207,6 +213,134 @@ def generated_config(profile_name: str, root: Path | None = None) -> tuple[Path,
     path = state_dir(root) / f"config-{slug(profile_name)}.json"
     _write_json(path, out)
     return path, out
+
+
+# ---------------------------------------------------------------- server lifecycle
+
+def health(port: int, timeout: float = 2.0):
+    """The /health payload, or None when nothing answers. A 503 'loading' body is a health
+    payload too (the server answers 503 while a model loads under --health-loading 503)."""
+    url = f"http://127.0.0.1:{port}/health"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode("utf-8"))
+        except Exception:
+            return None
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def _pid_path(root: Path | None = None) -> Path:
+    return state_dir(root) / "server.pid"
+
+
+def _alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True)
+        return str(pid) in r.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def tracked_pid(root: Path | None = None):
+    """The pid of the server this launcher spawned, if it is still alive; a stale pid file is removed."""
+    p = _pid_path(root)
+    if not p.exists():
+        return None
+    try:
+        pid = int(json.loads(p.read_text(encoding="utf-8"))["pid"])
+    except (ValueError, KeyError):
+        pid = -1
+    if not _alive(pid):
+        p.unlink(missing_ok=True)
+        return None
+    return pid
+
+
+def spawn_server(config_path, log_path, exe=None, argv=None, root: Path | None = None) -> int:
+    """Start the server detached so it outlives the command that spawned it; its output goes to
+    log_path and its pid is tracked. Returns the pid."""
+    config_path = Path(config_path).resolve()
+    log_path = Path(log_path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if argv is None:
+        if exe is None:
+            exe = repo_root() / ("bin/basalt.exe" if sys.platform == "win32" else "bin/basalt")
+        argv = [str(exe), "serve", "--config", str(config_path)]
+    log = open(log_path, "ab")
+    kwargs = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = (getattr(subprocess, "DETACHED_PROCESS", 0)
+                                   | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, **kwargs)
+    finally:
+        log.close()                      # the child inherited its own handle
+    _write_json(_pid_path(root), {"pid": proc.pid})
+    return proc.pid
+
+
+def stop_server(pid: int, root: Path | None = None) -> bool:
+    """Kill the tracked server (its whole process tree on Windows); True when a process was there."""
+    if sys.platform == "win32":
+        r = subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        ok = r.returncode == 0
+    else:
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+            ok = True
+        except (ProcessLookupError, PermissionError):
+            ok = False
+    _pid_path(root).unlink(missing_ok=True)
+    return ok
+
+
+def wait_ready(port: int, timeout: float, on_progress=None, poll: float = 0.5) -> bool:
+    """Poll /health until the model reports loaded; report the load percent through on_progress.
+    False when the timeout runs out first."""
+    deadline = time.time() + timeout
+    while True:
+        h = health(port)
+        if h and h.get("loaded"):
+            return True
+        if h and on_progress is not None and h.get("percent") is not None:
+            on_progress(h["percent"])
+        if time.time() >= deadline:
+            return False
+        time.sleep(poll)
+
+
+def wait_port_free(port: int, timeout: float = 60.0, poll: float = 0.5) -> bool:
+    """True once nothing is listening on the port any more (a restarting server waits for the old
+    one to let go before binding). False when the timeout runs out with the port still held.
+
+    A connect that succeeds means the port is held. Anything else means it is free: most systems
+    refuse connections to a dead port, but some (Windows with certain network stacks) drop the
+    SYN instead and the connect times out — both count, confirmed by two misses in a row so one
+    dropped packet cannot call a busy port free."""
+    deadline = time.time() + timeout
+    misses = 0
+    while True:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                pass
+            misses = 0
+        except OSError:
+            misses += 1
+            if misses >= 2:
+                return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(poll)
 
 
 # ---------------------------------------------------------------- active profile
