@@ -61,5 +61,50 @@ class ServeLauncher(unittest.TestCase):
                          ["--max-context", "4096", "--parallel", "4", "--config", str(self.dir / "c.json")])
 
 
+@unittest.skipUnless(ENGINE.is_file(), "build bin/basalt first")
+@unittest.skipUnless(os.name == "posix", "the argv-recording stub is a shell script")
+class StartLauncher(unittest.TestCase):
+    """`basalt start/stop/status` hand the Python orchestrator their arguments: --python is consumed (it names the
+    interpreter the orchestrator runs under), --config paths are made absolute before the working directory changes,
+    everything else passes through untouched."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name).resolve()
+        self.dir = d
+        (d / "c.json").write_text("{}")
+        self.out = d / "argv.txt"
+        stub = d / "python"                            # records its arguments, one per line
+        stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.out}"\n')
+        stub.chmod(0o755)
+        self.stub = stub
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def ran(self, *args: str) -> list[str]:
+        r = subprocess.run([str(ENGINE), *args, "--python", str(self.stub)],
+                           capture_output=True, text=True, cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = self.out.read_text().splitlines()
+        self.assertEqual(argv[:2], ["-m", "serve.start"])
+        return argv[2:]
+
+    def test_python_is_consumed_not_forwarded(self):
+        self.assertEqual(self.ran("start", "--no-wait"), ["start", "--no-wait"])
+
+    def test_config_is_made_absolute(self):
+        self.assertEqual(self.ran("start", "--config", "c.json"),
+                         ["start", "--config", str(self.dir / "c.json")])
+
+    def test_joined_config_is_made_absolute(self):
+        self.assertEqual(self.ran("start", "--config=c.json"),
+                         ["start", "--config", str(self.dir / "c.json")])
+
+    def test_agent_args_pass_through_verbatim(self):
+        self.assertEqual(self.ran("start", "--no-wait", "opencode", "--session", "x"),
+                         ["start", "--no-wait", "opencode", "--session", "x"])
+
+
 if __name__ == "__main__":
     unittest.main()
