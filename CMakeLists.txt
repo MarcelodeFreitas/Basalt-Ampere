@@ -1262,6 +1262,7 @@ add_executable(basalt src/program/generate.cpp
                        src/program/generate/configure.cpp
                        src/program/cli/arguments.cpp
                        src/program/cli/serve.cpp
+                       src/program/cli/start.cpp
                        src/program/cli/startup.cpp
                        src/program/cli/gpu.cpp)
 basalt_ship_to_bin(basalt)

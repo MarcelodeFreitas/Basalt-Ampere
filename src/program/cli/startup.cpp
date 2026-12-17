@@ -2,6 +2,7 @@
 #include "arguments.hpp"
 #include "help.hpp"
 #include "serve.hpp"
+#include "start.hpp"
 
 #include "basalt_version.h"
 #include "basalt/core/model_file.hpp"
@@ -119,6 +120,9 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         return 0;
     }
     if (argc >= 2 && std::strcmp(argv[1], "serve") == 0) return serve_subcommand(argc, argv);
+    if (argc >= 2 && (std::strcmp(argv[1], "start") == 0 || std::strcmp(argv[1], "stop") == 0 ||
+                      std::strcmp(argv[1], "status") == 0))
+        return launcher_subcommand(argc, argv);
     basalt::platform::install_crash_handler();
     // if memory runs out the kernel ends this process first, not the rest of the machine
     basalt::platform::prefer_oom_victim();

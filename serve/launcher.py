@@ -271,7 +271,10 @@ def spawn_server(config_path, log_path, exe=None, argv=None, root: Path | None =
     log_path.parent.mkdir(parents=True, exist_ok=True)
     if argv is None:
         if exe is None:
-            exe = repo_root() / ("bin/basalt.exe" if sys.platform == "win32" else "bin/basalt")
+            # BASALT_EXE is set by the basalt verb that invoked us, so a build tree and an installed copy
+            # both start the binary they were invoked from; the repo's bin/ is the fallback.
+            exe = os.environ.get("BASALT_EXE") or (
+                repo_root() / ("bin/basalt.exe" if sys.platform == "win32" else "bin/basalt"))
         argv = [str(exe), "serve", "--config", str(config_path)]
     log = open(log_path, "ab")
     kwargs = {}
