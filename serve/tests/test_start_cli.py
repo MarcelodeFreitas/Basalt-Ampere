@@ -73,6 +73,29 @@ class StartTest(unittest.TestCase):
         self.assertEqual(calls[0][1].name, "server.log")
         self.assertIn("pid 4242", self.text())
 
+    def test_restart_spawns_without_asking_who_runs(self):
+        # --restart skips the health check: a successor spawned while the old server is still up
+        # must not attach to it — it waits for the port and spawns (here the port is already free)
+        calls = []
+        self.assertEqual(
+            self.run_main(["start", "--restart", "--no-wait"],
+                          spawn_fn=lambda cfg, log, root=None: calls.append(Path(cfg)) or 8), 0)
+        self.assertEqual(calls, [self.root / "basalt_config.json"])
+        self.assertIn("starting the server", self.text())
+
+    def test_restart_ignores_a_server_that_is_still_up(self):
+        self.stub_on()                                   # still listening: --restart must not attach to it
+        orig = launcher.wait_port_free
+        launcher.wait_port_free = lambda *a, **k: True   # the old server lets go of the port meanwhile
+        self.addCleanup(setattr, launcher, "wait_port_free", orig)
+        calls = []
+        self.assertEqual(
+            self.run_main(["start", "--restart", "--no-wait"],
+                          spawn_fn=lambda cfg, log, root=None: calls.append(cfg) or 9), 0)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("already running", self.text())
+        self.assertIn("starting the server", self.text())
+
     def test_wait_gives_up_when_the_server_never_loads(self):
         self.assertEqual(self.run_main(["start"], spawn_fn=lambda cfg, log, root=None: 1,
                                        wait_timeout=0.3), 1)

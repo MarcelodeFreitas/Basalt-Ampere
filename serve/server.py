@@ -783,6 +783,8 @@ def main() -> int:
     try:
         while True:
             time.sleep(1)                               # a timed wait keeps Ctrl+C deliverable
+            if router.stop_requested.is_set():         # the web page asked for a shutdown: the path below, gracefully
+                raise KeyboardInterrupt
             first = registry.slots[0].svc
             if registry.fatal is not None:              # the checks of the whole start failed
                 rc = 2

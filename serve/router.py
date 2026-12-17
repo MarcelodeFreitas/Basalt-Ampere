@@ -103,6 +103,7 @@ class Router:
         self.swaps = 0                                  # swaps done since start
         self.errors: dict[int, str] = {}                # id(service) -> its last load's failure, until one succeeds
         self.stopping = False
+        self.stop_requested = threading.Event()         # the web UI's shutdown asks for a stop; server.py's main loop ends the server on it
         self.worker = None
         self.live = LiveRequests()                      # the running requests, for answer now
 

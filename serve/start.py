@@ -21,7 +21,7 @@ from serve import agents, launcher
 
 DEFAULT_WAIT_TIMEOUT_S = 600.0          # a cold 35B load on a 24 GB card takes minutes
 OUR_VALUE_FLAGS = ("--config", "--profile")
-OUR_SWITCHES = ("--wait-port-free", "--no-wait")
+OUR_SWITCHES = ("--wait-port-free", "--no-wait", "--restart")
 
 
 def _split(rest: list) -> tuple[list, list]:
@@ -145,7 +145,7 @@ def _start(args, root, *, spawn_fn=None, agent_launch=None, opencode_config=None
     port = launcher.port_of(cfg_path)
     url = f"http://127.0.0.1:{port}"
     spawned = False
-    h = launcher.health(port)
+    h = None if args.restart else launcher.health(port)   # --restart: the old server may still answer; do not attach to it
     if h:
         out(f"Basalt is already running at {url}")
         profile = launcher.load_profiles(root=root).get(args.profile) if args.profile else None
@@ -154,7 +154,7 @@ def _start(args, root, *, spawn_fn=None, agent_launch=None, opencode_config=None
                 f"{args.profile!r} wants {profile['context']} — `basalt stop`, then "
                 f"`basalt start --profile {args.profile}` to reload")
     else:
-        if args.wait_port_free and not launcher.wait_port_free(port):
+        if (args.restart or args.wait_port_free) and not launcher.wait_port_free(port):
             out(f"error: port {port} is still busy after 60s; is another server running?")
             return 1
         log = launcher.state_dir(root) / "server.log"
@@ -248,6 +248,9 @@ def _parser() -> argparse.ArgumentParser:
     st.add_argument("--profile", help="run a saved launcher profile (generates a config from it)")
     st.add_argument("--wait-port-free", action="store_true",
                     help="wait for the port to be free before spawning (used when restarting)")
+    st.add_argument("--restart", action="store_true",
+                    help="restart: skip the already-running check, wait for the port to free, and spawn "
+                         "(used when the running server was asked to reload a profile)")
     st.add_argument("--no-wait", action="store_true", help="do not wait for the model to load")
     sub.add_parser("stop", help="stop the server this launcher started")
     sub.add_parser("status", help="report what is running")

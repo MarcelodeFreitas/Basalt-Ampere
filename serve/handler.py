@@ -34,6 +34,7 @@ from serve.api.openai import checked_n, checked_return_progress, checked_stream_
 from serve.api.responses import ResponsesError
 from serve.prompt import CTX_SLACK, PromptText, primed
 from serve.security import host_allowed, host_names_for, key_matches, origin_allowed, peer_of, remote_reason
+from serve.launcher_api import LauncherApi
 from serve.live import AnswerNowRefused
 from serve.monitor import clear as clear_monitor, gather
 from serve.router import POOL_PREFIX_CHARS, Router
@@ -84,6 +85,11 @@ OWN_PAGE_ROUTES = {
     "/v1/vram": "the VRAM reserve can be changed",
     "/v1/trim": "the engine's memory can be trimmed",
     "/v1/trace": "a trace dump can be written",
+    "/api/launcher/profiles": "profiles can be saved",
+    "/api/launcher/profiles/delete": "profiles can be deleted",
+    "/api/launcher/discovery": "model discovery can be changed",
+    "/api/launcher/apply": "the server can be restarted on a profile",
+    "/api/launcher/shutdown": "the server can be shut down",
 }
 _CORS_HEADER_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z, ]+")
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
@@ -150,9 +156,10 @@ def starting_guard(method):
     return guarded
 
 
-def make_handler(target: Service | Router):
+def make_handler(target: Service | Router, root=None, launcher_api=None):
     router = target if isinstance(target, Router) else Router([target])
     shared = router.shared                                  # the settings every model shares
+    launcher_api = launcher_api or LauncherApi(router, root)   # the /api/launcher/* routes
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
@@ -550,6 +557,10 @@ def make_handler(target: Service | Router):
                 if rid is not None and data is None:
                     return self._json(404, {"error": {"message": "request not found"}})
                 return self._json(200, data)
+            elif path == "/api/launcher/state":
+                if not self._authorized():
+                    return
+                self._json(200, launcher_api.state())
             if path == "/metrics":
                 if self._authorized():
                     qs = parse_qs(urlsplit(self.path).query)
@@ -715,6 +726,8 @@ def make_handler(target: Service | Router):
                 req = json.loads(self._body(body_limit) or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
+                if path.startswith("/api/launcher/"):
+                    return self._launcher(req)
                 if path in ("/sleep", "/wake"):
                     if req:
                         raise ValueError("send an empty JSON object")
@@ -1017,6 +1030,23 @@ def make_handler(target: Service | Router):
                     self._json(403, {"error": {"message": f"{what} only from the server's own page"}})
                     return False
             return True
+
+        def _launcher(self, req) -> None:
+            """The /api/launcher/* control routes; the own-page check already ran. A bad body is a
+            ValueError the handler's 400 answers, like every other control route's."""
+            path = request_path(self.path)
+            if path == "/api/launcher/profiles":
+                self._json(200, {"profile": launcher_api.save_profile(req)})
+            elif path == "/api/launcher/profiles/delete":
+                self._json(200, launcher_api.delete_profile(req))
+            elif path == "/api/launcher/discovery":
+                self._json(200, launcher_api.discovery(req))
+            elif path == "/api/launcher/apply":
+                self._json(200, launcher_api.apply(req))
+            elif path == "/api/launcher/shutdown":
+                self._json(200, launcher_api.shutdown())
+            else:
+                self._json(404, {"error": {"message": "not found"}})
 
         def _logs(self):
             """GET /api/logs?after=<id>&limit=<n>: the newest lines after that id, and the newest id."""
@@ -1670,13 +1700,13 @@ class Server(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
-def serve(target: Service | Router, host="127.0.0.1", port=8080) -> ThreadingHTTPServer:
+def serve(target: Service | Router, host="127.0.0.1", port=8080, root=None, launcher_api=None) -> ThreadingHTTPServer:
     router = target if isinstance(target, Router) else Router([target])
     shared = router.shared
     shared.host_names = host_names_for(host, shared.allowed_hosts, shared.trusted_origins)
     if router.services:                                 # with models still to register, they start it
         router.start_telemetry()
-    httpd = Server((host, port), make_handler(router))
+    httpd = Server((host, port), make_handler(router, root=root, launcher_api=launcher_api))
     httpd.router = router
     httpd.ui_state = UIState(router)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
