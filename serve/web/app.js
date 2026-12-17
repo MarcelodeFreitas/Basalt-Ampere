@@ -1103,6 +1103,7 @@ async function resetTotals() {
 
 /* ---- the launcher: the Models and Profiles panes, the stop-server button, the update badge ---- */
 let L = null, lErr = "", lFlash = "", lSel = "", lSearch = "", restarting = null, lForm = null, UPD = null;
+let lRestartSeen = false, lRestartPct = null;     // the restart banner: has the server come back, and is it loading
 let lAvailable = false;                 // a server without the launcher API: the page stays exactly as it was
 const CONTEXT_STOPS = [32000, 64000, 128000, 200000, 256000, 400000];
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
@@ -1293,6 +1294,12 @@ function drawProfilesPane() {
 <div class="lcmd"><code>${esc(cmd)}</code><button type="button" class="lbtn" data-l="copy" data-v="${esc(cmd)}">Copy</button></div>
 <div class="lnote">OpenCode picks up <code>basalt/${esc(key)}</code>. ${oc.exists ? (oc.provider_present ? "The provider is already in the config." : "The first launch adds the provider.") : "No OpenCode config found yet."} <span class="u">${esc(oc.path || "")}</span></div>`
     : `<div class="empty">No profiles yet: make one below.</div>`;
+  let rtext = "";
+  if (restarting) {
+    rtext = !lRestartSeen ? "waiting for the server to come back, then the model loads."
+          : lRestartPct == null ? "the model is loading"
+          : `the model is loading, ${lRestartPct}%`;
+  }
   const packOpts = (L.packs || []).map(pk => `<option value="${esc(pk.path)}"${pk.path === (lForm || {}).model ? " selected" : ""}>${esc(pk.name)}</option>`).join("");
   const form = lForm ? `
 <div class="lsec"><h3>${lForm.editing ? `Edit ${esc(lForm.editing)}` : "New profile"}</h3>
@@ -1312,7 +1319,7 @@ ${lForm.editing ? `<button type="button" class="lbtn" data-l="cancel">Cancel</bu
 </div></div>`
     : `<div class="lsec"><button type="button" class="lbtn" data-l="newform">New profile</button></div>`;
   html(pane, `<div class="lwrap">
-${restarting ? `<div class="lrestart">Restarting on ${esc(restarting)}: waiting for the server to come back, then the model loads.</div>` : ""}
+${restarting ? `<div class="lrestart">Restarting on ${esc(restarting)}: ${rtext}</div>` : ""}
 ${lFlash ? `<div class="lflash">${esc(lFlash)}</div>` : ""}
 <div class="lsec"><h3>Launch<span>${L.active ? `active profile: ${esc(L.active)}` : "no active profile"}</span></h3>${launch}</div>
 <div class="lsec"><h3>Profiles<span>${names.length} saved</span></h3>
@@ -1418,12 +1425,15 @@ async function applyClick(b) {
   else await loadLauncher();
 }
 async function watchRestart(name) {
-  restarting = name; drawProfilesPane();
+  restarting = name; lRestartSeen = false; lRestartPct = null; drawProfilesPane();
   for (let i = 0; i < 300; i++) {                    // a big model loads for minutes; ten is generous
     await sleep(2000);
-    if (await probeHealth()) break;
+    const h = await probeHealth();
+    if (!h) continue;                                 // the successor is not up yet
+    if (!h.loading || h.loaded) break;                // up, and the model is there (or none is loading)
+    lRestartSeen = true; lRestartPct = h.percent; drawProfilesPane();
   }
-  restarting = null;
+  restarting = null; lRestartSeen = false; lRestartPct = null;
   await loadLauncher();
 }
 async function delClick(b) {
