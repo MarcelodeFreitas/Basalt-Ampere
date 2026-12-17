@@ -63,7 +63,7 @@ class StartTest(unittest.TestCase):
     def test_spawn_is_used_when_nothing_runs(self):
         calls = []
 
-        def fake_spawn(cfg, log, root=None):
+        def fake_spawn(cfg, log, exe=None, root=None):
             calls.append((Path(cfg), Path(log), root))
             return 4242
 
@@ -79,7 +79,7 @@ class StartTest(unittest.TestCase):
         calls = []
         self.assertEqual(
             self.run_main(["start", "--restart", "--no-wait"],
-                          spawn_fn=lambda cfg, log, root=None: calls.append(Path(cfg)) or 8), 0)
+                          spawn_fn=lambda cfg, log, exe=None, root=None: calls.append(Path(cfg)) or 8), 0)
         self.assertEqual(calls, [self.root / "basalt_config.json"])
         self.assertIn("starting the server", self.text())
 
@@ -91,13 +91,13 @@ class StartTest(unittest.TestCase):
         calls = []
         self.assertEqual(
             self.run_main(["start", "--restart", "--no-wait"],
-                          spawn_fn=lambda cfg, log, root=None: calls.append(cfg) or 9), 0)
+                          spawn_fn=lambda cfg, log, exe=None, root=None: calls.append(cfg) or 9), 0)
         self.assertEqual(len(calls), 1)
         self.assertNotIn("already running", self.text())
         self.assertIn("starting the server", self.text())
 
     def test_wait_gives_up_when_the_server_never_loads(self):
-        self.assertEqual(self.run_main(["start"], spawn_fn=lambda cfg, log, root=None: 1,
+        self.assertEqual(self.run_main(["start"], spawn_fn=lambda cfg, log, exe=None, root=None: 1,
                                        wait_timeout=0.3), 1)
         self.assertIn("did not become ready", self.text())
 
@@ -105,12 +105,20 @@ class StartTest(unittest.TestCase):
         self.assertEqual(self.run_main(["start", "nope"]), 2)
         self.assertIn("unknown agent", self.text())
 
+    def test_engine_bin_flag_reaches_the_spawn(self):
+        # `basalt start` passes the binary it was invoked from as --engine-bin: the spawn gets exactly that
+        calls = []
+        self.assertEqual(
+            self.run_main(["start", "--no-wait", "--engine-bin", "some/basalt"],
+                          spawn_fn=lambda cfg, log, exe=None, root=None: calls.append(exe) or 1), 0)
+        self.assertEqual(calls, ["some/basalt"])
+
     def test_profile_selects_the_generated_config(self):
         launcher.save_profile("p200", str(self.root / "models" / "qwen.basalt"), 200000,
                               thinking=True, effort="high", root=self.root)
         seen = []
         self.assertEqual(self.run_main(["start", "--profile", "p200", "--no-wait"],
-                                       spawn_fn=lambda cfg, log, root=None: seen.append(Path(cfg)) or 7), 0)
+                                       spawn_fn=lambda cfg, log, exe=None, root=None: seen.append(Path(cfg)) or 7), 0)
         gen = launcher.state_dir(self.root) / "config-p200.json"
         self.assertEqual(seen, [gen])
         self.assertEqual(json.loads(gen.read_text(encoding="utf-8"))["models"][0]["max-context"], 200000)
@@ -166,7 +174,7 @@ class StartTest(unittest.TestCase):
             raise FileNotFoundError("opencode is not on PATH")
 
         self.assertEqual(self.run_main(["start", "--no-wait", "opencode"],
-                                       spawn_fn=lambda cfg, log, root=None: pid,
+                                       spawn_fn=lambda cfg, log, exe=None, root=None: pid,
                                        opencode_config=self.root / "oc.json", agent_launch=boom), 1)
         self.assertIn("not on PATH", self.text())
         deadline = time.time() + 10

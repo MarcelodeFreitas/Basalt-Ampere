@@ -29,9 +29,11 @@ class LauncherApi:
     temp dir). `spawn_fn(config_path)` starts the successor and `stop_fn()` asks for the shutdown;
     both are replaceable, and `restart_delay` shortens the reply-first beat in tests."""
 
-    def __init__(self, router, root=None, *, spawn_fn=None, stop_fn=None, restart_delay=RESTART_DELAY_S):
+    def __init__(self, router, root=None, *, spawn_fn=None, stop_fn=None, engine_bin=None,
+                 restart_delay=RESTART_DELAY_S):
         self.router = router
         self.root = root
+        self.engine_bin = engine_bin                 # what a restart hands the successor orchestrator
         self._spawn = spawn_fn or self._spawn_successor
         self._stop = stop_fn or self._schedule_stop
         self._restart_delay = restart_delay
@@ -175,6 +177,8 @@ class LauncherApi:
         the port (--restart skips the already-running check), then spawns the new server, tracked."""
         argv = [sys.executable, "-m", "serve.start", "start", "--config", str(config_path),
                 "--restart", "--no-wait"]
+        if self.engine_bin:
+            argv += ["--engine-bin", str(self.engine_bin)]
         log = open(launcher.state_dir(self.root) / "restart.log", "ab")
         kwargs = {}
         if sys.platform == "win32":

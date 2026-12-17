@@ -156,10 +156,11 @@ def starting_guard(method):
     return guarded
 
 
-def make_handler(target: Service | Router, root=None, launcher_api=None):
+def make_handler(target: Service | Router, root=None, launcher_api=None, engine_bin=None):
     router = target if isinstance(target, Router) else Router([target])
     shared = router.shared                                  # the settings every model shares
-    launcher_api = launcher_api or LauncherApi(router, root)   # the /api/launcher/* routes
+    # the /api/launcher/* routes; engine_bin is what a profile restart hands the successor orchestrator
+    launcher_api = launcher_api or LauncherApi(router, root, engine_bin=engine_bin)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
@@ -1705,13 +1706,15 @@ class Server(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
-def serve(target: Service | Router, host="127.0.0.1", port=8080, root=None, launcher_api=None) -> ThreadingHTTPServer:
+def serve(target: Service | Router, host="127.0.0.1", port=8080, root=None, launcher_api=None,
+          engine_bin=None) -> ThreadingHTTPServer:
     router = target if isinstance(target, Router) else Router([target])
     shared = router.shared
     shared.host_names = host_names_for(host, shared.allowed_hosts, shared.trusted_origins)
     if router.services:                                 # with models still to register, they start it
         router.start_telemetry()
-    httpd = Server((host, port), make_handler(router, root=root, launcher_api=launcher_api))
+    httpd = Server((host, port), make_handler(router, root=root, launcher_api=launcher_api,
+                                              engine_bin=engine_bin))
     httpd.router = router
     httpd.ui_state = UIState(router)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()

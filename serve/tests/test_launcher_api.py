@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -200,6 +201,33 @@ class LauncherApiTest(unittest.TestCase):
     def test_unknown_launcher_post_is_404(self):
         code, _ = self.request("/api/launcher/nope", {})
         self.assertEqual(code, 404)
+
+    def test_spawn_successor_carries_the_engine_bin(self):
+        # the restart orchestrator must spawn the same engine binary the server itself runs
+        recorded = {}
+
+        class Fake:
+            pid = 0
+
+        def fake_popen(argv, **kwargs):
+            recorded["argv"] = argv
+            return Fake()
+
+        def spawn_with(engine_bin):
+            recorded.clear()
+            api = LauncherApi(self.router, self.root, engine_bin=engine_bin)
+            orig = subprocess.Popen
+            subprocess.Popen = fake_popen
+            try:
+                api._spawn_successor(self.root / "config-x.json")
+            finally:
+                subprocess.Popen = orig
+            return recorded["argv"]
+
+        argv = spawn_with("some/basalt")
+        self.assertEqual(argv[argv.index("--engine-bin") + 1], "some/basalt")
+        self.assertIn("--restart", argv)
+        self.assertNotIn("--engine-bin", spawn_with(None))      # nothing known: the flag is left out
 
 
 if __name__ == "__main__":

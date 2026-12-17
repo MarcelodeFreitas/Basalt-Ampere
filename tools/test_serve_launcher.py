@@ -105,6 +105,15 @@ class StartLauncher(unittest.TestCase):
         self.assertEqual(self.ran("start", "--no-wait", "opencode", "--session", "x"),
                          ["start", "--no-wait", "opencode", "--session", "x"])
 
+    def test_start_gets_the_engine_bin(self):
+        argv = self.ran("start", "--no-wait")
+        self.assertEqual(argv[0], "start")
+        self.assertEqual(argv[1], "--engine-bin")               # the value is this binary; not asserted
+        self.assertIn("--no-wait", argv)
+
+    def test_stop_does_not_get_the_engine_bin(self):
+        self.assertEqual(self.ran("stop"), ["stop"])
+
 
 if __name__ == "__main__":
     unittest.main()

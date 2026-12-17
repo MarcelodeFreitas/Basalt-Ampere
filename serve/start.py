@@ -20,7 +20,7 @@ from pathlib import Path
 from serve import agents, launcher
 
 DEFAULT_WAIT_TIMEOUT_S = 600.0          # a cold model load can take minutes
-OUR_VALUE_FLAGS = ("--config", "--profile")
+OUR_VALUE_FLAGS = ("--config", "--profile", "--engine-bin")
 OUR_SWITCHES = ("--wait-port-free", "--no-wait", "--restart")
 
 
@@ -158,7 +158,7 @@ def _start(args, root, *, spawn_fn=None, agent_launch=None, opencode_config=None
             out(f"error: port {port} is still busy after 60s; is another server running?")
             return 1
         log = launcher.state_dir(root) / "server.log"
-        pid = (spawn_fn or launcher.spawn_server)(cfg_path, log, root=root)
+        pid = (spawn_fn or launcher.spawn_server)(cfg_path, log, exe=args.engine_bin, root=root)
         spawned = True
         out(f"starting the server (pid {pid}, log: {log})")
         if not args.no_wait:
@@ -246,6 +246,7 @@ def _parser() -> argparse.ArgumentParser:
     st = sub.add_parser("start", help="bring the server up and optionally launch an agent against it")
     st.add_argument("--config", help="server config to run (default: the master basalt_config.json)")
     st.add_argument("--profile", help="run a saved launcher profile (generates a config from it)")
+    st.add_argument("--engine-bin", help=argparse.SUPPRESS)      # the engine binary `basalt start` was invoked from
     st.add_argument("--wait-port-free", action="store_true",
                     help="wait for the port to be free before spawning (used when restarting)")
     st.add_argument("--restart", action="store_true",

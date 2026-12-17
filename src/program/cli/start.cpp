@@ -14,9 +14,8 @@ namespace basalt::program::cli {
 /// `basalt start [AGENT] [agent args...] | basalt stop | basalt status`: the launcher verbs.  The arguments go to the
 /// Python orchestrator (serve/start.py), which spawns the server detached and, for `start AGENT`, merges the agent's
 /// config and launches the agent in the foreground.  --python names the interpreter the orchestrator runs under;
-/// --config paths are made absolute, the way `basalt serve` makes them; BASALT_EXE tells the orchestrator which
-/// binary to spawn when it brings the server up, so a build tree and an installed copy both start the binary they
-/// were invoked from.
+/// --config paths are made absolute, the way `basalt serve` makes them; `start` also gets `--engine-bin`, so the
+/// orchestrator spawns this binary and a build tree and an installed copy both start the one they were invoked from.
 /// Only returns on failure.
 int launcher_subcommand(int argc, char** argv) {
     std::string python;
@@ -55,8 +54,8 @@ int launcher_subcommand(int argc, char** argv) {
         basalt::log::error("basalt start", "cannot enter %s", src_dir.c_str());
         return 1;
     }
-    basalt::platform::set_env("BASALT_EXE", exe);
     std::vector<std::string> args = {python, "-m", "serve.start", std::string(argv[1])};
+    if (std::strcmp(argv[1], "start") == 0) args.insert(args.end(), {"--engine-bin", exe});
     args.insert(args.end(), extra.begin(), extra.end());
     // Does not return when it works. Windows has no exec, so this process waits for the orchestrator and ends with
     // its exit code. Reaching the line below means Python never started, and errno says why.
