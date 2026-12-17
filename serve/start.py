@@ -19,7 +19,7 @@ from pathlib import Path
 
 from serve import agents, launcher
 
-DEFAULT_WAIT_TIMEOUT_S = 600.0          # a cold 35B load on a 24 GB card takes minutes
+DEFAULT_WAIT_TIMEOUT_S = 600.0          # a cold model load can take minutes
 OUR_VALUE_FLAGS = ("--config", "--profile")
 OUR_SWITCHES = ("--wait-port-free", "--no-wait", "--restart")
 
