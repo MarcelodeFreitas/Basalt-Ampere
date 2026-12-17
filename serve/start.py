@@ -81,10 +81,6 @@ def _resolve_config(args, root: Path | None) -> Path:
     return launcher.master_config(root=root)
 
 
-def _normalize(s: str) -> str:
-    return "".join(c for c in s.lower() if c.isalnum())
-
-
 def _fetch_models(port: int) -> list:
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=3) as r:
         return json.loads(r.read().decode("utf-8")).get("data", [])
@@ -102,11 +98,10 @@ def _model_info(profile, health: dict, port: int) -> tuple:
         effort = None
     model_id = health.get("model")
     if profile:
-        stem = _normalize(Path(profile["model"]).stem)
+        stem = Path(profile["model"]).stem
         try:
             for row in _fetch_models(port):
-                rid = _normalize(str(row.get("id", "")))
-                if rid and (stem in rid or rid in stem):
+                if launcher.name_matches(stem, str(row.get("id", ""))):
                     model_id = row["id"]
                     break
         except Exception:                       # no list, no match: the health name or stem stands
@@ -122,8 +117,7 @@ def _model_key(provider_key: str, context: int, model_id: str, oc_path) -> str:
     default = f"{launcher.slug(model_id or 'basalt')}-{context // 1000}k"
     try:
         cfg = json.loads(Path(oc_path).read_text(encoding="utf-8"))
-        container = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else cfg.get("provider")
-        models = (container or {}).get(provider_key, {}).get("models", {})
+        models = (agents.provider_container(cfg) or {}).get(provider_key, {}).get("models", {})
         for k, v in models.items():
             if isinstance(v, dict) and (v.get("limit") or {}).get("context") == context:
                 return k

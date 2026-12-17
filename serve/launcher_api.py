@@ -8,7 +8,6 @@ engines close in the Ctrl+C order instead of being cut from a handler thread."""
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -18,10 +17,6 @@ from serve.check_updates import check_updates
 from serve.engine.errors import ServerStarting
 
 RESTART_DELAY_S = 0.3   # let the reply reach the client before the server begins to stop
-
-
-def _normalize(s: str) -> str:
-    return "".join(c for c in s.lower() if c.isalnum())
 
 
 class LauncherApi:
@@ -71,8 +66,7 @@ class LauncherApi:
         present = False
         try:
             cfg = json.loads(path.read_text(encoding="utf-8"))
-            container = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else cfg.get("provider")
-            present = isinstance((container or {}).get(agents.OPENCODE.provider_key), dict)
+            present = isinstance((agents.provider_container(cfg) or {}).get(agents.OPENCODE.provider_key), dict)
         except (OSError, ValueError):
             present = False
         return {"path": str(path), "exists": path.is_file(), "provider_present": present}
@@ -169,8 +163,7 @@ class LauncherApi:
             return False
         if health.get("max_context") != profile["context"]:
             return False
-        stem, ran = _normalize(Path(profile["model"]).stem), _normalize(str(health.get("model") or ""))
-        return bool(ran) and (stem in ran or ran in stem)
+        return launcher.name_matches(Path(profile["model"]).stem, str(health.get("model") or ""))
 
     def _spawn_successor(self, config_path: Path) -> None:
         """Hand the restart to a fresh orchestrator process: it waits for this server to let go of
@@ -179,18 +172,8 @@ class LauncherApi:
                 "--restart", "--no-wait"]
         if self.engine_bin:
             argv += ["--engine-bin", str(self.engine_bin)]
-        log = open(launcher.state_dir(self.root) / "restart.log", "ab")
-        kwargs = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = (getattr(subprocess, "DETACHED_PROCESS", 0)
-                                       | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        else:
-            kwargs["start_new_session"] = True
-        try:
-            subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             cwd=str(self.root or launcher.repo_root()), **kwargs)
-        finally:
-            log.close()                      # the child inherited its own handle
+        launcher.spawn_detached(argv, launcher.state_dir(self.root) / "restart.log",
+                                cwd=self.root or launcher.repo_root())
 
     def _schedule_stop(self) -> None:
         """Ask server.py's main loop to stop — the Ctrl+C path, so the engines close in order —

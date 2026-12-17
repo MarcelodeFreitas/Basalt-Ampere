@@ -74,6 +74,16 @@ def opencode_config_path() -> Path:
     return d / "opencode.json"
 
 
+def provider_container(cfg: dict):
+    """The config's provider container: an existing `providers` key (the newer schema) wins over
+    `provider` (the older one); None when the file has neither."""
+    if isinstance(cfg.get("providers"), dict):
+        return cfg["providers"]
+    if isinstance(cfg.get("provider"), dict):
+        return cfg["provider"]
+    return None
+
+
 def merge_opencode_config(path: Path, spec: AgentSpec, port: int,
                           model_key: str, model_entry: dict) -> dict:
     """Give the agent config a Basalt provider and one model entry, and pin the model.
@@ -93,13 +103,9 @@ def merge_opencode_config(path: Path, spec: AgentSpec, port: int,
             raise ValueError(f"cannot parse {path}: {e}") from e
         if not isinstance(cfg, dict):
             cfg = {}
-    if isinstance(cfg.get("providers"), dict):
-        container_key = "providers"
-    elif isinstance(cfg.get("provider"), dict):
-        container_key = "provider"
-    else:
-        container_key = "providers"
-    container = cfg.setdefault(container_key, {})
+    container = provider_container(cfg)
+    if container is None:
+        container = cfg.setdefault("providers", {})
     existing = container.get(spec.provider_key)
     created = not isinstance(existing, dict)
     if created:

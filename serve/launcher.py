@@ -39,6 +39,18 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "profile"
 
 
+def normalize(s: str) -> str:
+    """A name for comparison: lower case, punctuation gone ("Qwen4-35B" -> "qwen435b")."""
+    return "".join(c for c in str(s).lower() if c.isalnum())
+
+
+def name_matches(stem: str, other: str) -> bool:
+    """True when two model names refer to the same model: one's normalized form is a substring of
+    the other's (a profile's pack stem against a server's model id)."""
+    a, b = normalize(stem), normalize(other)
+    return bool(a) and bool(b) and (a in b or b in a)
+
+
 def _read_json(path: Path, default):
     if not path.exists():
         return default
@@ -263,18 +275,11 @@ def tracked_pid(root: Path | None = None):
     return pid
 
 
-def spawn_server(config_path, log_path, exe=None, argv=None, root: Path | None = None) -> int:
-    """Start the server detached so it outlives the command that spawned it; its output goes to
-    log_path and its pid is tracked. Returns the pid."""
-    config_path = Path(config_path).resolve()
+def spawn_detached(argv: list, log_path, cwd=None) -> int:
+    """Start a process detached so it outlives the command that spawned it; its output goes to
+    log_path. Returns the pid."""
     log_path = Path(log_path)
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    if argv is None:
-        if exe is None:
-            # `basalt start` passes --engine-bin so a build tree and an installed copy both start the binary
-            # they were invoked from; the repo's bin/ is the fallback.
-            exe = repo_root() / ("bin/basalt.exe" if sys.platform == "win32" else "bin/basalt")
-        argv = [str(exe), "serve", "--config", str(config_path)]
     log = open(log_path, "ab")
     kwargs = {}
     if sys.platform == "win32":
@@ -284,11 +289,25 @@ def spawn_server(config_path, log_path, exe=None, argv=None, root: Path | None =
         kwargs["start_new_session"] = True
     try:
         proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, **kwargs)
+                                stdin=subprocess.DEVNULL, cwd=str(cwd) if cwd else None, **kwargs)
     finally:
         log.close()                      # the child inherited its own handle
-    _write_json(_pid_path(root), {"pid": proc.pid})
     return proc.pid
+
+
+def spawn_server(config_path, log_path, exe=None, argv=None, root: Path | None = None) -> int:
+    """Start the server detached so it outlives the command that spawned it; its output goes to
+    log_path and its pid is tracked. Returns the pid."""
+    config_path = Path(config_path).resolve()
+    if argv is None:
+        if exe is None:
+            # `basalt start` passes --engine-bin so a build tree and an installed copy both start the binary
+            # they were invoked from; the repo's bin/ is the fallback.
+            exe = repo_root() / ("bin/basalt.exe" if sys.platform == "win32" else "bin/basalt")
+        argv = [str(exe), "serve", "--config", str(config_path)]
+    pid = spawn_detached(argv, log_path)
+    _write_json(_pid_path(root), {"pid": pid})
+    return pid
 
 
 def stop_server(pid: int, root: Path | None = None) -> bool:
