@@ -311,20 +311,22 @@ function drawWeights(eng) {
   drawSplit(tiers, `Each cell is 1/${SPLIT_CELLS} of the weights' bytes, coloured by where they sit.`);
 }
 
-/* ---- tabs: Requests | Slots | Hardware | Logs (keys 1-4 and L; #tab=req|slots|hw|logs opens one) ---- */
-const TABS = ["req", "slots", "hw", "logs"];
+/* ---- tabs: Requests | Slots | Hardware | Models | Profiles | Logs (keys 1-5 and L; #tab=req|slots|hw|models|profiles|logs opens one) ---- */
+const TABS = ["req", "slots", "hw", "models", "profiles", "logs"];
 const fromHash = (/tab=(\w+)/.exec(location.hash) || [])[1];
 let tab = (t => TABS.includes(t) ? t : "req")(fromHash || storeGet("basalt.tab3"));
 function setTab(t) {
   if (!TABS.includes(t)) return;
+  if (!lAvailable && (t === "models" || t === "profiles")) return;
   tab = t; storeSet("basalt.tab3", tab);
   draw(); drawPanes();
+  if (t === "models" || t === "profiles") { loadLauncher(); startLPoll(); }
 }
 $("#tabs").addEventListener("click", e => { const b = e.target.closest("button[data-t]"); if (b) setTab(b.dataset.t); });
 document.addEventListener("keydown", e => {
   if (e.target.closest("input, textarea, .ms") || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  if (k >= "1" && k <= "4") setTab(TABS[+k - 1]);
+  if (k >= "1" && k <= "5") setTab(TABS[+k - 1]);
   else if (k === "l") setTab("logs");
 });
 $("#ticker").addEventListener("click", () => setTab("logs"));
@@ -334,6 +336,8 @@ function drawTabs(live, reqs, slots, total, G) {
   const T = [["req", "Requests", n ? `${n} queued` : reqs.length ? String(reqs.length) : "", n ? "hot" : ""],
     ["slots", "Slots", active ? (total > 1 ? `${active} of ${total}` : "1 active") : total > 1 ? "" : "1 slot", active ? "hot" : ""],
     ["hw", "Hardware", G.length ? `${G.length} GPU${G.length === 1 ? "" : "s"}` : "", ""],
+    ...(lAvailable ? [["models", "Models", L ? String((L.packs || []).length) : "", ""],
+      ["profiles", "Profiles", L ? String(Object.keys(L.profiles || {}).length) : "", ""]] : []),
     ["logs", "Logs", warnCount ? `${warnCount} warn` : logCount ? fmt(logCount) : "", warnCount ? "warn" : ""]];
   html($("#tabs"), T.map(t => `<button type="button" role="tab" data-t="${t[0]}" aria-selected="${t[0] === tab}">`
     + `<span>${t[1]}</span>${t[2] ? `<em class="${t[3]}">${t[2]}</em>` : ""}</button>`).join(""));
@@ -879,6 +883,8 @@ function draw() {
   if (tab === "req") drawReq(live, reqs, total);
   else if (tab === "slots") drawSlots(slots, slots.map((_, k) => tail((hist.slot_tok_s || [])[k])), reqs, total);
   else if (tab === "hw") drawHw(M.hardware || {}, M.hardware_static || {}, hist, eng);
+  else if (tab === "models") drawModelsPane();
+  else if (tab === "profiles") drawProfilesPane();
 }
 
 /* ---- logs: a level class per line, a warning count, the footer ticker, a filter ---- */
@@ -1095,6 +1101,403 @@ async function resetTotals() {
   } catch (e) { priceMsg(e.message, "err"); }
 }
 
+/* ---- the launcher: the Models and Profiles panes, the stop-server button, the update badge ---- */
+let L = null, lErr = "", lFlash = "", lSel = "", lSearch = "", restarting = null, lForm = null, UPD = null;
+let lAvailable = false;                 // a server without the launcher API: the page stays exactly as it was
+const CONTEXT_STOPS = [32000, 64000, 128000, 200000, 256000, 400000];
+const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
+const lAuth = () => (apiKey ? { Authorization: `Bearer ${apiKey}` } : {});
+const sleep = ms => new Promise(res => setTimeout(res, ms));
+const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+const lslug = s => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "basalt";
+const packOf = p => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop().replace(/\.basalt$/i, "");
+const ctxLabel = v => `${Math.round(v / 1000)}k`;
+async function lget(path) {
+  const r = await fetch(path, { headers: lAuth(), cache: "no-store" });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((d.error || {}).message || `HTTP ${r.status}`); e.status = r.status; throw e; }
+  return d;
+}
+async function lpost(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...lAuth() }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((d.error || {}).message || `HTTP ${r.status}`); e.status = r.status; throw e; }
+  return d;
+}
+async function probeHealth() {                       // a dead port can hang on this machine: cut it off
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 3000);
+  try {
+    const r = await fetch("health", { signal: ctl.signal, cache: "no-store" });
+    return await r.json();
+  } catch (_) { return null; }
+  finally { clearTimeout(t); }
+}
+async function copyText(t, b) {
+  const old = b.textContent;
+  let ok = true;
+  try { await navigator.clipboard.writeText(t); }
+  catch (_) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = t; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.append(ta); ta.select();
+      ok = document.execCommand("copy"); ta.remove();
+    } catch (_) { ok = false; }
+  }
+  b.textContent = ok ? "Copied" : "Press Ctrl+C";
+  setTimeout(() => { b.textContent = old; }, 1600);
+}
+function flash(t) {
+  lFlash = t; drawLauncher();
+  clearTimeout(flash._t); flash._t = setTimeout(() => { lFlash = ""; drawLauncher(); }, 4000);
+}
+async function loadLauncher() {
+  try { L = await lget("api/launcher/state"); lErr = ""; lAvailable = true; }
+  catch (e) { lErr = e.message; if (e.status === 404) lAvailable = false; }
+  $("#stop-server").hidden = !lAvailable;
+  if (!lAvailable) {                    // an older server: the launcher's tabs and button go away, the page is the page
+    if (tab === "models" || tab === "profiles") { tab = "req"; storeSet("basalt.tab3", tab); drawPanes(); }
+    return;
+  }
+  if (!lSel && L.active && (L.profiles || {})[L.active]) lSel = L.active;
+  drawLauncher();
+}
+function drawLauncher() {
+  if (tab === "models") drawModelsPane();
+  if (tab === "profiles") drawProfilesPane();
+}
+// a half-typed form must survive the five-second refresh: no redraw while one of the panes holds the caret
+function lTyping() {
+  const a = document.activeElement;
+  if (!a) return false;
+  for (const id of ["p-models", "p-profiles"]) {
+    const p = $("#" + id);
+    if (p && p.contains && p.contains(a)) return true;
+  }
+  return false;
+}
+// the refresh starts with the first visit to a launcher tab: the page never polls what it does not show
+let lPolling = false;
+function startLPoll() {
+  if (lPolling) return;
+  lPolling = true;
+  setTimeout(function lPoll() {
+    if ((tab === "models" || tab === "profiles") && !lTyping()) loadLauncher();
+    setTimeout(lPoll, 5000);
+  }, 5000);
+}
+
+/* the Models pane: the packs discovery found, which of them the server runs, and the discovery list */
+function drawModelsPane() {
+  const pane = $("#p-models");
+  if (!L) { html(pane, `<div class="empty">${lErr ? esc(lErr) : "Loading..."}</div>`); return; }
+  const packs = L.packs || [], rows = L.models || [];
+  const match = p => {
+    const stem = norm(p.name);
+    return rows.find(m => { const id = norm(m.id); return id && (id.includes(stem) || stem.includes(id)); });
+  };
+  const used = new Set();
+  const list = packs.map(p => {
+    const m = match(p);
+    if (m) used.add(m.id);
+    const st = m ? ((m.status || {}).value) : null;
+    const btn = !m ? `<button type="button" class="lbtn" data-l="profile" data-v="${esc(p.name)}" title="Not configured yet: make a profile to run it">Profile...</button>`
+      : st === "failed" ? `<span class="lerr">${esc((m.status || {}).error || "the last load failed")}</span>`
+      : st === "loaded" || st === "loading" ? `<button type="button" class="lbtn" data-l="unload" data-v="${esc(m.id)}"${pending ? " disabled" : ""}>Eject</button>`
+      : `<button type="button" class="lbtn" data-l="load" data-v="${esc(m.id)}"${pending ? " disabled" : ""}>Load</button>`;
+    return `<div class="lrow"><b>${esc(p.name)}</b><span class="u">${gib(p.size_bytes)} GiB</span>`
+      + `<span class="lpath" title="${esc(p.path)}">${esc(p.path)}</span>`
+      + `<span class="lstate">${m ? rowWord(m) : "not configured"}</span>${btn}</div>`;
+  });
+  // a model the server runs that no discovered pack is: still a row, still loadable
+  const extra = rows.filter(m => !used.has(m.id)).map(m => {
+    const st = (m.status || {}).value;
+    const btn = st === "failed" ? `<span class="lerr">${esc((m.status || {}).error || "the last load failed")}</span>`
+      : st === "loaded" || st === "loading" ? `<button type="button" class="lbtn" data-l="unload" data-v="${esc(m.id)}"${pending ? " disabled" : ""}>Eject</button>`
+      : `<button type="button" class="lbtn" data-l="load" data-v="${esc(m.id)}"${pending ? " disabled" : ""}>Load</button>`;
+    return `<div class="lrow"><b>${esc(m.id)}</b><span class="u">-</span>`
+      + `<span class="lpath" title="configured on this server, not a discovered pack">configured on this server</span>`
+      + `<span class="lstate">${rowWord(m)}</span>${btn}</div>`;
+  });
+  const body = [...list, ...extra].join("") || `<div class="empty">No model files found yet. Add a folder or a file below.</div>`;
+  const disc = L.discovery || {}, entries = [...(disc.dirs || []), ...(disc.files || [])];
+  const dlist = entries.map(d => {
+    const kind = (disc.dirs || []).includes(d) ? "dir" : "file";
+    return `<div class="lrow"><span class="lkind">${kind}</span><span class="lpath" title="${esc(d)}">${esc(d)}</span>`
+      + `<button type="button" class="lbtn danger" data-l="rm" data-k="${kind}" data-v="${esc(d)}">Remove</button></div>`;
+  }).join("");
+  html(pane, `<div class="lwrap">
+${lFlash ? `<div class="lflash">${esc(lFlash)}</div>` : ""}${lErr ? `<div class="lerr">${esc(lErr)}</div>` : ""}
+<div class="lsec"><h3>Models<span>from the folders below</span></h3>${body}</div>
+<div class="lsec"><h3>Discovery<span>where model files are looked for</span></h3>${dlist}
+<div class="ladd"><input id="l-newpath" type="text" placeholder="a folder to scan, or a single .basalt file" autocomplete="off">
+<button type="button" class="lbtn" data-l="adddir">Add folder</button>
+<button type="button" class="lbtn" data-l="addfile">Add file</button>
+<button type="button" class="lbtn" data-l="refresh">Refresh</button></div></div>
+</div>`);
+}
+$("#p-models").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-l]");
+  if (!b || b.disabled) return;
+  const act = b.dataset.l;
+  try {
+    if (act === "load" || act === "unload") { control(act === "load" ? "v1/load" : "v1/unload", b.dataset.v); return; }
+    if (act === "adddir" || act === "addfile") {
+      const path = ($("#l-newpath").value || "").trim();
+      if (!path) return;
+      await lpost("api/launcher/discovery", { action: "add", kind: act === "adddir" ? "dir" : "file", path });
+      $("#l-newpath").value = "";
+      await loadLauncher();
+    } else if (act === "rm") {
+      await lpost("api/launcher/discovery", { action: "remove", kind: b.dataset.k, path: b.dataset.v });
+      await loadLauncher();
+    } else if (act === "refresh") {
+      await loadLauncher();
+    } else if (act === "profile") {
+      const pack = (L.packs || []).find(p => p.name === b.dataset.v);
+      lForm = { name: "", model: pack ? pack.path : "", context: 200000, thinking: true, effort: "high", editing: null };
+      setTab("profiles");
+    }
+  } catch (err) { lErr = err.message; drawLauncher(); }
+});
+$("#p-models").addEventListener("keydown", async e => {
+  if (e.key !== "Enter" || e.target.id !== "l-newpath") return;
+  e.preventDefault();
+  try {
+    const path = (e.target.value || "").trim();
+    if (!path) return;
+    await lpost("api/launcher/discovery", { action: "add", kind: "dir", path });
+    e.target.value = "";
+    await loadLauncher();
+  } catch (err) { lErr = err.message; drawLauncher(); }
+});
+
+/* the Profiles pane: the launch block, the saved profiles, and the profile form */
+function drawProfilesPane() {
+  const pane = $("#p-profiles");
+  if (!L) { html(pane, `<div class="empty">${lErr ? esc(lErr) : "Loading..."}</div>`); return; }
+  const profiles = L.profiles || {};
+  const names = Object.keys(profiles).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  if (!names.includes(lSel)) lSel = names.includes(L.active) ? L.active : names[0] || "";
+  const p = profiles[lSel];
+  const oc = L.opencode || {};
+  const key = p ? `${lslug(packOf(p.model))}-${Math.floor(p.context / 1000)}k` : "";
+  const cmd = p ? `basalt start opencode --profile "${p.name}"` : "";
+  const launch = p ? `
+<div class="lrow">
+<select id="l-prof" aria-label="Profile">${names.map(n => `<option value="${esc(n)}"${n === lSel ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>
+<select id="l-effort" aria-label="Reasoning effort">${EFFORTS.map(x => `<option${(p.effort || "high") === x ? " selected" : ""}>${x}</option>`).join("")}</select>
+<span class="u">reasoning effort</span>${L.active === p.name ? `<span class="lac">active</span>` : ""}
+</div>
+<div class="lcmd"><code>${esc(cmd)}</code><button type="button" class="lbtn" data-l="copy" data-v="${esc(cmd)}">Copy</button></div>
+<div class="lnote">OpenCode picks up <code>basalt/${esc(key)}</code>. ${oc.exists ? (oc.provider_present ? "The provider is already in the config." : "The first launch adds the provider.") : "No OpenCode config found yet."} <span class="u">${esc(oc.path || "")}</span></div>`
+    : `<div class="empty">No profiles yet: make one below.</div>`;
+  const packOpts = (L.packs || []).map(pk => `<option value="${esc(pk.path)}"${pk.path === (lForm || {}).model ? " selected" : ""}>${esc(pk.name)}</option>`).join("");
+  const form = lForm ? `
+<div class="lsec"><h3>${lForm.editing ? `Edit ${esc(lForm.editing)}` : "New profile"}</h3>
+<div class="lform">
+<label>Name<input id="l-name" type="text" value="${esc(lForm.name)}" placeholder="big context" autocomplete="off"></label>
+<label>Model<select id="l-model">${packOpts || `<option value="">no packs found: add one under Models</option>`}</select></label>
+<div class="lctxline"><span>Context</span>
+<input type="range" id="l-ctx-range" min="1024" max="4000000" step="1000" value="${lForm.context}">
+<input type="number" id="l-ctx-num" min="1024" max="4000000" step="1000" value="${lForm.context}"><span class="u">tokens</span></div>
+<div class="lchips">${CONTEXT_STOPS.map(v => `<button type="button" class="lchip${v === lForm.context ? " on" : ""}" data-l="ctx" data-v="${v}">${ctxLabel(v)}</button>`).join("")}</div>
+<label class="lcheck"><input id="l-think" type="checkbox"${lForm.thinking ? " checked" : ""}> Thinking</label>
+<label>Effort<select id="l-feffort">${EFFORTS.map(x => `<option${(lForm.effort || "high") === x ? " selected" : ""}>${x}</option>`).join("")}</select></label>
+<div class="lrow">
+<button type="button" class="lbtn primary" data-l="save">Save profile</button>
+${lForm.editing ? `<button type="button" class="lbtn" data-l="cancel">Cancel</button>` : ""}
+<span class="grow"></span><span class="lerr">${esc(lErr)}</span></div>
+</div></div>`
+    : `<div class="lsec"><button type="button" class="lbtn" data-l="newform">New profile</button></div>`;
+  html(pane, `<div class="lwrap">
+${restarting ? `<div class="lrestart">Restarting on ${esc(restarting)}: waiting for the server to come back, then the model loads.</div>` : ""}
+${lFlash ? `<div class="lflash">${esc(lFlash)}</div>` : ""}
+<div class="lsec"><h3>Launch<span>${L.active ? `active profile: ${esc(L.active)}` : "no active profile"}</span></h3>${launch}</div>
+<div class="lsec"><h3>Profiles<span>${names.length} saved</span></h3>
+<input id="l-search" type="text" placeholder="search by name or model" autocomplete="off" value="${esc(lSearch)}">
+<div id="l-list">${profileListHtml()}</div></div>
+${form}
+</div>`);
+}
+function profileListHtml() {
+  const profiles = L.profiles || {}, q = norm(lSearch);
+  let names = Object.keys(profiles).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  if (q) names = names.filter(n => norm(n).includes(q) || norm(profiles[n].model).includes(q));
+  if (!names.length) return `<div class="empty">${q ? "No profiles match." : "No profiles yet."}</div>`;
+  const groups = {};
+  for (const n of names) { const g = packOf(profiles[n].model); (groups[g] = groups[g] || []).push(n); }
+  return Object.keys(groups).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase())).map(g =>
+    `<div class="lgroup"><h4>${esc(g)}</h4>${groups[g].map(n => {
+      const p = profiles[n];
+      return `<div class="lrow"><b>${esc(p.name)}</b><span class="u">${kt(p.context)}</span>`
+        + `<span class="u">thinking ${p.thinking ? "on" : "off"} · ${esc(p.effort || "high")}</span>`
+        + `${L.active === p.name ? `<span class="lac">active</span>` : ""}<span class="grow"></span>`
+        + `<button type="button" class="lbtn" data-l="apply" data-v="${esc(p.name)}">Apply</button>`
+        + `<button type="button" class="lbtn" data-l="edit" data-v="${esc(p.name)}">Edit</button>`
+        + `<button type="button" class="lbtn danger" data-l="del" data-v="${esc(p.name)}">Delete</button></div>`;
+    }).join("")}</div>`).join("");
+}
+$("#p-profiles").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-l]");
+  if (!b || b.disabled) return;
+  const act = b.dataset.l;
+  try {
+    if (act === "copy") { await copyText(b.dataset.v, b); }
+    else if (act === "apply") { await applyClick(b); }
+    else if (act === "del") { await delClick(b); }
+    else if (act === "edit") {
+      const p = (L.profiles || {})[b.dataset.v];
+      if (p) { lForm = { name: p.name, model: p.model, context: p.context, thinking: !!p.thinking, effort: p.effort || "high", editing: p.name }; drawProfilesPane(); $("#l-name").focus(); }
+    } else if (act === "newform") {
+      lForm = { name: "", model: (L.packs || [])[0] ? L.packs[0].path : "", context: 200000, thinking: true, effort: "high", editing: null };
+      drawProfilesPane(); $("#l-name").focus();
+    } else if (act === "cancel") { lForm = null; lErr = ""; drawProfilesPane(); }
+    else if (act === "save") { await saveClick(); }
+    else if (act === "ctx") {
+      lForm.context = +b.dataset.v;
+      const r = $("#l-ctx-range"), n = $("#l-ctx-num");
+      if (r) r.value = lForm.context;
+      if (n) n.value = lForm.context;
+      $("#p-profiles").querySelectorAll(".lchip").forEach(c => c.classList.toggle("on", +c.dataset.v === lForm.context));
+    }
+  } catch (err) { lErr = err.message; drawLauncher(); }
+});
+$("#p-profiles").addEventListener("input", e => {
+  const t = e.target;
+  if (t.id === "l-search") { lSearch = t.value; const l = $("#l-list"); if (l) html(l, profileListHtml()); return; }
+  if (!lForm) return;
+  if (t.id === "l-name") lForm.name = t.value;
+  else if (t.id === "l-think") lForm.thinking = t.checked;
+  else if (t.id === "l-ctx-range" || t.id === "l-ctx-num") {
+    lForm.context = clamp(Math.round(+t.value || 0), 1024, 4000000);
+    const other = $(t.id === "l-ctx-range" ? "#l-ctx-num" : "#l-ctx-range");
+    if (other) other.value = lForm.context;
+    $("#p-profiles").querySelectorAll(".lchip").forEach(c => c.classList.toggle("on", +c.dataset.v === lForm.context));
+  }
+});
+$("#p-profiles").addEventListener("change", async e => {
+  const t = e.target;
+  try {
+    if (t.id === "l-prof") { lSel = t.value; drawProfilesPane(); return; }
+    if (t.id === "l-effort") {                       // the launch block's effort belongs to the profile
+      const p = (L.profiles || {})[lSel];
+      if (p) {
+        await lpost("api/launcher/profiles", { name: p.name, model: p.model, context: p.context, thinking: !!p.thinking, effort: t.value });
+        await loadLauncher();
+      }
+      return;
+    }
+    if (!lForm) return;
+    if (t.id === "l-model") lForm.model = t.value;
+    else if (t.id === "l-feffort") lForm.effort = t.value;
+  } catch (err) { lErr = err.message; drawLauncher(); }
+});
+async function saveClick() {
+  const name = ($("#l-name").value || "").trim();
+  if (!name) { lErr = "a profile needs a name"; drawLauncher(); return; }
+  if (!lForm.model) { lErr = "pick a model"; drawLauncher(); return; }
+  await lpost("api/launcher/profiles", { name, model: lForm.model, context: lForm.context, thinking: !!lForm.thinking, effort: lForm.effort });
+  lForm = null; lErr = ""; lSel = name;
+  await loadLauncher();
+  flash(`Saved ${name}`);
+}
+// Apply asks first (the reply says whether a restart is needed), then a second click confirms it
+async function applyClick(b) {
+  const name = b.dataset.v;
+  if (!b.classList.contains("armed")) {
+    const r = await lpost("api/launcher/apply", { profile: name });
+    if (!r.needs_restart) { lErr = ""; await loadLauncher(); flash(r.message || "already applied"); return; }
+    b.classList.add("armed"); b.textContent = "Reloads the model, click again";
+    clearTimeout(b._t); b._t = setTimeout(() => { b.classList.remove("armed"); b.textContent = "Apply"; }, 5000);
+    return;
+  }
+  const r = await lpost("api/launcher/apply", { profile: name, confirm: true });
+  if (r.restarting) { lSel = name; watchRestart(name); }
+  else await loadLauncher();
+}
+async function watchRestart(name) {
+  restarting = name; drawProfilesPane();
+  for (let i = 0; i < 300; i++) {                    // a big model loads for minutes; ten is generous
+    await sleep(2000);
+    if (await probeHealth()) break;
+  }
+  restarting = null;
+  await loadLauncher();
+}
+async function delClick(b) {
+  const name = b.dataset.v;
+  if (!b.classList.contains("armed")) {
+    b.classList.add("armed"); b.textContent = "Click again";
+    clearTimeout(b._t); b._t = setTimeout(() => { b.classList.remove("armed"); b.textContent = "Delete"; }, 4000);
+    return;
+  }
+  await lpost("api/launcher/profiles/delete", { name });
+  if (lSel === name) lSel = "";
+  await loadLauncher();
+}
+
+/* the stop-server button: two clicks, then the page waits for the server to go and says so */
+$("#stop-server").addEventListener("click", async e => {
+  const b = e.currentTarget;
+  if (!b.classList.contains("armed")) {
+    b.classList.add("armed"); b.textContent = "Click again to stop";
+    clearTimeout(b._t); b._t = setTimeout(() => { b.classList.remove("armed"); b.textContent = "Stop server"; }, 4000);
+    return;
+  }
+  b.disabled = true;
+  try { await lpost("api/launcher/shutdown", {}); } catch (_) { /* the server may already be on its way down */ }
+  for (let i = 0; i < 40; i++) {
+    await sleep(1500);
+    if (!(await probeHealth())) { $("#stopped").hidden = false; return; }
+  }
+  b.disabled = false; b.classList.remove("armed"); b.textContent = "Stop server";
+});
+
+/* the update badge: the fork's latest release against this version; the modal says what is new */
+async function checkUpdates(refresh) {
+  try { UPD = await lget("api/launcher/updates" + (refresh ? "?refresh=1" : "")); }
+  catch (_) { /* keep the last answer; the badge stays as it was */ }
+  const b = $("#update"), on = !!(UPD && UPD.available);
+  b.hidden = !on;
+  if (on) {
+    b.innerHTML = `<i class="dot"></i>Update available`;
+    b.title = `${UPD.local || "?"} is behind ${UPD.latest || "?"}: click for what is new`;
+  }
+}
+function fillUpdates() {
+  const u = UPD || {};
+  $("#u-sub").textContent = u.error ? `The check failed: ${u.error}`
+    : `${u.local || "this checkout"} is behind ${u.latest || "?"}${u.stale ? " (the last known answer)" : ""}`;
+  $("#u-notes").textContent = u.notes || "No release notes.";
+  $("#u-link").href = u.url || "https://github.com/dunkman/Basalt-Ampere/releases";
+}
+function openUpdates() {
+  let d = $("#update-dlg");
+  if (!d) {
+    d = document.createElement("dialog"); d.id = "update-dlg"; d.className = "price";
+    d.innerHTML = `<form method="dialog">
+<div class="price-head"><h3>Update available</h3><p id="u-sub"></p></div>
+<pre class="u-notes" id="u-notes"></pre>
+<div class="u-cmd"><code>git pull</code><button type="button" class="lbtn" data-ucopy="git pull">Copy</button></div>
+<div class="u-cmd"><code>cmake --build build --config Release --target basalt</code><button type="button" class="lbtn" data-ucopy="cmake --build build --config Release --target basalt">Copy</button></div>
+<div class="price-foot"><a class="lbtn link" id="u-link" href="https://github.com/dunkman/Basalt-Ampere/releases" target="_blank" rel="noreferrer">Open the release</a><span class="grow"></span>
+<button type="button" class="price-ghost" id="u-check">Check now</button><button type="button" class="price-ghost" id="u-close">Close</button></div></form>`;
+    document.body.append(d);
+    $("#u-close").onclick = () => d.close();
+    $("#u-check").onclick = async () => { await checkUpdates(true); fillUpdates(); };
+    d.addEventListener("click", async e => {
+      const c = e.target.closest("[data-ucopy]");
+      if (c) { await copyText(c.dataset.ucopy, c); return; }
+      if (e.target === d) d.close();
+    });
+  }
+  fillUpdates();
+  d.showModal();
+}
+$("#update").addEventListener("click", openUpdates);
+
 $("#host").textContent = location.host;
 fetch("health").then(r => r.json()).then(h => { $("#keyed").hidden = !h.api_key; }).catch(() => {});
-drawPanes(); connectState(); connectLogs();
+drawPanes(); connectState(); connectLogs(); loadLauncher(); checkUpdates(false);

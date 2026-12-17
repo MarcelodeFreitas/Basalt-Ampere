@@ -22,6 +22,7 @@
     <span class="model" id="model"></span>
     <div class="ms" id="models" hidden></div>
     <button type="button" class="unload" id="unload" hidden>Unload</button>
+    <button type="button" class="unload" id="stop-server" hidden title="Stop the server; this page goes with it">Stop server</button>
   </div>
   <span class="grow"></span>
   <span class="sp">
@@ -72,6 +73,8 @@
       <section class="pane" id="p-req" role="tabpanel" hidden></section>
       <section class="pane" id="p-slots" role="tabpanel" hidden></section>
       <section class="pane" id="p-hw" role="tabpanel" hidden></section>
+      <section class="pane launch" id="p-models" role="tabpanel" hidden></section>
+      <section class="pane launch" id="p-profiles" role="tabpanel" hidden></section>
       <section class="pane logs" id="p-logs" role="tabpanel" hidden>
         <div class="lstat" id="log-status">Connecting</div>
         <div id="log" role="log" aria-live="off" tabindex="0"></div>
@@ -86,8 +89,11 @@
   <button type="button" class="ticker" id="ticker" title="Open the logs (L)"><span id="ticker-t"></span></button>
   <button type="button" class="tot" id="totals" title="Pricing and totals"></button>
   <a class="tot" id="monitor" href="api-monitor" title="Every request with its input, answer and reasoning">Requests</a>
+  <button type="button" class="tot" id="update" hidden></button>
   <button type="button" class="heart" id="support" title="Support Basalt" aria-label="Support Basalt"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 14s-5.5-3.4-5.5-7.4A3 3 0 0 1 8 4.6a3 3 0 0 1 5.5 2c0 4-5.5 7.4-5.5 7.4z" fill="currentColor"/></svg></button>
 </footer>
+
+<div id="stopped" hidden><b>Server stopped</b><span>Start it again with <code>basalt start</code></span></div>
 
 </body>
 </html>

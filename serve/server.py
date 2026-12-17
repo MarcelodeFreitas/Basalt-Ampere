@@ -613,7 +613,7 @@ def main() -> int:
                           int(flag_value(cli_engine, "--max-context") or flag_value(file_engine, "--max-context") or 0))
                          for m, _, file_engine, cli_engine in settings])
     router = Router([], shared=shared, registry=registry)
-    httpd = serve(router, host=a.host, port=a.port)
+    httpd = serve(router, host=a.host, port=a.port, root=ROOT)
     here = url_host(a.host)
     # the one place the addresses and the APIs are printed: the server listens before the models are checked
     print(tagged("ready", f"http://{here}:{a.port}/v1  openai+anthropic  stats http://{here}:{a.port}/"
