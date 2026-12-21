@@ -8,6 +8,7 @@
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
 
 namespace basalt::models::mistral5 {
@@ -115,8 +116,13 @@ bool Session::prompt_end(std::string& err) { return prompt_->end(stream_, err); 
 // The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
 // a second when most are off it, the time of some 300 rows in windows), so with experts off the card from kCopiedFrom.
 int Session::chunk_from() const {
+#if BASALT_CUDA_CC < 89
+    return INT_MAX;   // the chunked prompt path runs its MXFP8 products on the block-scaled MMA (sm_89+);
+                      // pre-sm_89 every read runs as windows (slower, same math)
+#else
     constexpr int kCopiedFrom = 320;
     return m_.experts()->off_card() ? kCopiedFrom : 2 * kRows;
+#endif
 }
 
 // The bytes the expert copies a lend closed need to open again, before a read that runs as chunks: the server's idle

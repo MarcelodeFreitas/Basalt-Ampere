@@ -319,6 +319,19 @@ __global__ void nvfp4_bf16_k(const uint8_t* planes, int rows, int K, __nv_bfloat
     y[(size_t) r * K + k + 1] = __float2bfloat16_rn(kE2M1[c >> 4] * s);
 }
 
+// MXFP8 weights (block_mxfp8: 4 UE8M0 scales, then 128 E4M3 codes) widened to bf16, one value a thread.
+__global__ void mxfp8_bf16_k(const uint8_t* w, int rows, int K, __nv_bfloat16* y) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (size_t) rows * K) return;
+    const int r = (int) (i / (size_t) K), k = (int) (i % (size_t) K);
+    const int blk = k / 128, sub = (k % 128) / 32;
+    const uint8_t* b = w + ((size_t) r * (K / 128) + blk) * 132;
+    __nv_fp8_e4m3 e;
+    e.__x = b[4 + (k % 128)];
+    const float scale = __uint_as_float((uint32_t) b[sub] << 23);   // UE8M0: 2^(byte - 127), byte 0 -> 0
+    y[i] = __float2bfloat16_rn((float) e * scale);
+}
+
 // One merged row's slot per block: pooled patch (pr, pc) of the (gh / pool) x (gw / pool) grid, the fp32 mean of its pool x pool
 // patches' LN rows (summed in raster order, then times 1 / pool^2); pool 1 is the LN row itself.
 __global__ void post_pool_shuffle_k(const float* x, const int32_t* at, const float* w, const float* b, int W, int gw, int pool,
@@ -404,6 +417,11 @@ void launch_bias_residual(float* x, const float* g, const float* bias, int rows,
 void launch_nvfp4_bf16(const uint8_t* planes, int rows, int K, uint16_t* y, cudaStream_t s) {
     const size_t total = (size_t) rows * K / 2;
     if (total) nvfp4_bf16_k<<<blocks(total, 256), 256, 0, s>>>(planes, rows, K, (__nv_bfloat16*) y);
+}
+
+void launch_mxfp8_bf16(const uint8_t* w, int rows, int K, uint16_t* y, cudaStream_t s) {
+    const size_t total = (size_t) rows * K;
+    if (total) mxfp8_bf16_k<<<blocks(total, 256), 256, 0, s>>>(w, rows, K, (__nv_bfloat16*) y);
 }
 
 void launch_post_pool_shuffle(const float* x, const int32_t* at, const float* w, const float* b, int gh, int gw, int pool, int W,

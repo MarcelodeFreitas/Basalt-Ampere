@@ -209,7 +209,11 @@ private:
     void stage_row_kv(int slot, bool mtp);
     /// Whether `rows` rows run the prompt path's products: a prompt chunk's, never a window's (a batch window's rows run
     /// the window kernels at any count, each row bitwise what it is alone).
+#if BASALT_CUDA_CC >= 89
     bool prompt_rows(int rows) const { return rows > kRows && segs_.empty(); }
+#else
+    bool prompt_rows(int rows) const { return false; }   // no chunked prompt path pre-sm_89: windows only
+#endif
     static model::Result stale() {
         return {model::Status::Error, "mistral5: a failed read left the conversation's state unknown: start it over"};
     }

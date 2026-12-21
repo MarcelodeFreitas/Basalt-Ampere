@@ -79,6 +79,7 @@ struct ImageEncoder::Impl {
     struct Region {
         uint8_t *globals, *layer[2];
         uint16_t* fc1w;          // [F][W] bf16
+        uint16_t* mx8w;          // MXFP8 weights widened to bf16 (pre-sm_89 product path only)
         float* x;                // [n][W]
         uint8_t* big1;           // q, k, v fp16 [3][n][W]; the patch rows; the shuffled rows; the projection
         uint8_t* big2;           // the attention's rows fp32 [n][W]; the raster embedding; the adapter's products
@@ -110,6 +111,12 @@ struct ImageEncoder::Impl {
         r.layer[0] = take(ls.bytes);
         r.layer[1] = take(ls.bytes);
         r.fc1w = g.bf16 ? nullptr : (uint16_t*) take((uint64_t) F * W * 2);
+#if BASALT_CUDA_CC < 89
+        // one layer's widest product (qkv 3W x W or down W x F), widened once a layer
+        r.mx8w = g.bf16 ? nullptr : (uint16_t*) take((uint64_t) std::max(3 * W * W, W * F) * 2);
+#else
+        r.mx8w = nullptr;
+#endif
         r.x = (float*) take((uint64_t) n * W * 4);
         r.big1_bytes = std::max({(uint64_t) 3 * n * W * 2, (uint64_t) n * kPatchRow * 4, (uint64_t) m * E * 4,
                                  (uint64_t) m * 4 * W * 2});
@@ -443,6 +450,7 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
                                           &zero, Y, CUDA_R_32F, outn, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
                              "an encoder product", err);
     };
+#if BASALT_CUDA_CC >= 89
     int planned = -1;
     auto plan_rows = [&](int rows) {
         if (rows == planned) return;
@@ -468,6 +476,13 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
         p.ld_dst = w_rows;
         mx::run(p, s);
     };
+#else
+    // pre-sm_89: no block-scaled MMA, so widen each layer's MXFP8 weights to
+    // bf16 once and run the same cuBLAS products as the bf16 packs.
+    auto widen = [&](const uint8_t* w, int w_rows, int K) {
+        launch_mxfp8_bf16(w, w_rows, K, r.mx8w, s);
+    };
+#endif
 
     const uint8_t* host_layers = m.host + m.g_bytes;
     auto fetch = [&](int l) {   // layer l into buffer l % 2 on the copy stream, once the layer before it there is done
@@ -511,32 +526,57 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
         const uint8_t* L = r.layer[bi];
         auto F32 = [&](uint64_t off) { return (const float*) (L + off); };
         // attention: q, k, v a chunk of rows at a time, then the window's or frame's attention, then proj
+#if BASALT_CUDA_CC < 89
+        if (!g.bf16) widen(L + m.ls.qkv, 3 * W, W);
+#endif
         for (int r0 = 0; r0 < n; r0 += kChunk) {
             const int rc = std::min(kChunk, n - r0);
             if (g.bf16) {
                 launch_ln_bf16(r.x + (size_t) r0 * W, F32(m.ls.ln1w), F32(m.ls.ln1b), rc, W, g.eps, r.hb, s);
                 if (!linear(r.hb, L + m.ls.qkv, r.cbuf, rc, W, 3 * W, CUDA_R_16BF, CUDA_R_16BF, 1.f)) break;
-            } else {
+            }
+#if BASALT_CUDA_CC >= 89
+            else {
                 launch_ln_mx8(r.x + (size_t) r0 * W, F32(m.ls.ln1w), F32(m.ls.ln1b), rc, W, g.eps, r.act, s);
                 mx8(L + m.ls.qkv, 3 * W, W, rc, r.cbuf);
             }
+#else
+            else {
+                launch_ln_bf16(r.x + (size_t) r0 * W, F32(m.ls.ln1w), F32(m.ls.ln1b), rc, W, g.eps, r.hb, s);
+                if (!linear(r.hb, r.mx8w, r.cbuf, rc, W, 3 * W, CUDA_R_16BF, CUDA_R_16BF, 1.f)) break;
+            }
+#endif
             launch_qkv(r.cbuf, F32(m.ls.qkv_b), r.order, r.inv, gw, r0, rc, n, H, q, k, v, s);
         }
         if (g.full[(size_t) l]) launch_attention(q, k, v, r.blocks + n_win, n_full, n, H, att, s);
         else launch_attention(q, k, v, r.blocks, n_win, n, H, att, s);
+#if BASALT_CUDA_CC < 89
+        if (!g.bf16) widen(L + m.ls.out, W, W);
+#endif
         for (int r0 = 0; r0 < n; r0 += kChunk) {
             const int rc = std::min(kChunk, n - r0);
             if (g.bf16) {
                 basalt::kernels::to_bf16(att + (size_t) r0 * W, r.hb, (int64_t) rc * W, s);
                 if (!linear(r.hb, L + m.ls.out, r.cbuf, rc, W, W, CUDA_R_16BF, CUDA_R_16BF, 1.f)) break;
-            } else {
+            }
+#if BASALT_CUDA_CC >= 89
+            else {
                 launch_mx8(att + (size_t) r0 * W, nullptr, false, rc, W, W, r.act, s);
                 mx8(L + m.ls.out, W, W, rc, r.cbuf);
             }
+#else
+            else {
+                basalt::kernels::to_bf16(att + (size_t) r0 * W, r.hb, (int64_t) rc * W, s);
+                if (!linear(r.hb, r.mx8w, r.cbuf, rc, W, W, CUDA_R_16BF, CUDA_R_16BF, 1.f)) break;
+            }
+#endif
             launch_bias_residual(r.x + (size_t) r0 * W, r.cbuf, F32(m.ls.out_b), rc, W, s);
         }
         // the MLP: fc1's codes widened to BF16 once (exact), BF16 rows; GELU into MXFP8 rows for fc2
         if (!g.bf16) launch_nvfp4_bf16(L + m.ls.up, F, W, r.fc1w, s);
+#if BASALT_CUDA_CC < 89
+        if (!g.bf16) widen(L + m.ls.down, W, F);
+#endif
         for (int r0 = 0; ok && r0 < n; r0 += kChunk) {
             const int rc = std::min(kChunk, n - r0);
             launch_ln_bf16(r.x + (size_t) r0 * W, F32(m.ls.ln2w), F32(m.ls.ln2b), rc, W, g.eps, r.hb, s);
@@ -544,10 +584,18 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
             if (g.bf16) {
                 launch_gelu_bf16(r.cbuf, r.hb, (int64_t) rc * F, s, F32(m.ls.up_b), F);
                 if (!linear(r.hb, L + m.ls.down, r.cbuf, rc, F, W, CUDA_R_16BF, CUDA_R_16BF, 1.f)) break;
-            } else {
+            }
+#if BASALT_CUDA_CC >= 89
+            else {
                 launch_mx8(r.cbuf, F32(m.ls.up_b), true, rc, F, F, r.act, s);
                 mx8(L + m.ls.down, W, F, rc, r.cbuf);
             }
+#else
+            else {
+                launch_gelu_bf16(r.cbuf, r.hb, (int64_t) rc * F, s, F32(m.ls.up_b), F);
+                if (!linear(r.hb, r.mx8w, r.cbuf, rc, F, W, CUDA_R_16BF, CUDA_R_16BF, 1.f)) break;
+            }
+#endif
             launch_bias_residual(r.x + (size_t) r0 * W, r.cbuf, F32(m.ls.down_b), rc, W, s);
         }
         cudaEventRecord(m.freed[bi], s);

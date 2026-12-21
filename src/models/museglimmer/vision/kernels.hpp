@@ -51,6 +51,11 @@ void launch_bias_residual(float* x, const float* g, const float* bias, int rows,
 /// (the tensor scale is left to the product).
 void launch_nvfp4_bf16(const uint8_t* planes, int rows, int K, uint16_t* y, cudaStream_t s);
 
+/// An MXFP8 matrix [rows][K] (per 128 values: 4 UE8M0 scales, then 128 E4M3 codes) as bf16 rows, for the
+/// pre-sm_89 product path: the block-scaled MMA is not available there, so the weights are widened once and
+/// the product runs as BF16.
+void launch_mxfp8_bf16(const uint8_t* w, int rows, int K, uint16_t* y, cudaStream_t s);
+
 /// The window-order rows of x LayerNormed (fp32 w, b), each pool x pool square of the gh x gw patch grid averaged in fp32
 /// (vLLM's _pool_video_features; pool 1: none), and the pooled grid shuffled 2 x 2: merged row (bi, bj) of its cells,
 /// y[(bi * gw/(2 pool) + bj)][c * 4 + dy * 2 + dx] = mean(pooled patch (2 bi + dy, 2 bj + dx))[c], as bf16. `at[r]`: raster
