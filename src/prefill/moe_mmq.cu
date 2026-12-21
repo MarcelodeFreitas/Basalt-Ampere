@@ -200,7 +200,8 @@ void with_type(ggml_type t, F&& f) {
 bool built() { return true; }
 
 bool supported(int t) {
-    if (t == kMxfp8) return true;
+    // MXFP8 runs on the FP8 tensor cores, so below sm_89 it is not a type mmq takes at all.
+    if (t == kMxfp8) return BASALT_CUDA_CC >= 89;
     switch ((ggml_type) t) {
         case GGML_TYPE_Q2_0:
         case GGML_TYPE_IQ1_S: case GGML_TYPE_IQ1_M:
@@ -280,7 +281,11 @@ int64_t q8_blocks(int64_t cols) { return pad512(cols) / (4 * QK8_1); }
 
 void quantize(const float* x, const int32_t* ids, void* xq, int t, int64_t cols, int64_t ld, int64_t rows, void* stream) {
     if (rows <= 0) return;
+#if BASALT_CUDA_CC >= 89
     if (t == kMxfp8) return mxfp8::quantize_rows(x, ids, rows, cols, ld, xq, stream);
+#else
+    if (t == kMxfp8) { basalt::log::error("basalt", "prefill mmq: MXFP8 requires sm_89 or higher"); std::exit(1); }
+#endif
     quantize_mmq_q8_1_cuda(x, ids, xq, (ggml_type) t, cols, ld, rows * ld, rows * ld, pad512(cols), rows, 1, 1,
                            (cudaStream_t) stream);
     ck(cudaGetLastError(), "quantize");
@@ -299,6 +304,10 @@ Context::~Context() {
 
 void Context::run(const Product& p, void* stream) {
     if (p.n <= 0 || p.max_rows <= 0) return;
+#if BASALT_CUDA_CC < 89
+    if (p.type == kMxfp8) { basalt::log::error("basalt", "prefill mmq: MXFP8 requires sm_89 or higher"); std::exit(1); }
+#endif
+#if BASALT_CUDA_CC >= 89
     if (p.type == kMxfp8) {
         if (p.n > kMxfp8Experts) {
             basalt::log::error("basalt", "prefill mmq: %d MXFP8 matrices in one product", p.n);
@@ -323,6 +332,7 @@ void Context::run(const Product& p, void* stream) {
         mxfp8::run(m, stream);
         return;
     }
+#endif
     const ggml_type t = (ggml_type) p.type;
     const int64_t qk = ggml_blck_size(t), bpr = p.w_cols / qk;
     // the grid always covers max_rows; opt_rows only picks the tile width
@@ -341,6 +351,7 @@ void Context::run(const Product& p, void* stream) {
 void swiglu_clamped_quantize(const float* gate, const float* up, void* xq, int d_type, int64_t rows, int64_t n_ff,
                              float limit, void* stream, const ClampedTails* tails, bool exact_exp) {
     if (rows <= 0) return;
+#if BASALT_CUDA_CC >= 89
     if (d_type == kMxfp8) {
         if (tails || exact_exp || !(limit > 0.0f)) {
             basalt::log::error("basalt", "prefill mmq: an MXFP8 down product takes the plain clamped SwiGLU");
@@ -348,6 +359,9 @@ void swiglu_clamped_quantize(const float* gate, const float* up, void* xq, int d
         }
         return mxfp8::swiglu_clamped_quantize(gate, up, rows, n_ff, limit, xq, stream);
     }
+#else
+    if (d_type == kMxfp8) { basalt::log::error("basalt", "prefill mmq: MXFP8 requires sm_89 or higher"); std::exit(1); }
+#endif
     const ClampedTails t = tails ? *tails : ClampedTails{};
     if (exact_exp) {
         swiglu_clamped_quantize_exact_mmq_q8_1_cuda(gate, up, xq, (ggml_type) d_type, n_ff, pad512(n_ff), rows, limit,
