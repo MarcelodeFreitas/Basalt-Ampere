@@ -1,0 +1,27 @@
+﻿{
+  "version": 2,
+  "models": [
+    {
+      "model": "../models/Qwen4-35B-A3B-UD-Q4_K_XL.basalt",
+      "gpu": "0",
+      "vision": "dynamic",
+      "kv": "int8",
+      "drafter": "dflash2",
+      "spec": 8,
+      "max-context": 400000,
+      "max-running": 1,
+      "ple-io": "direct"
+    },
+    {
+      "model": "../models/Muse-Glimmer-1.5-30B-NVFP4.basalt",
+      "gpu": "1",
+      "vision": "dynamic",
+      "kv": "int8",
+      "spec": 16,
+      "max-context": 400000,
+      "max-running": 1
+    }
+  ],
+  "engine": { "resident-experts": true },
+  "server": { "port": 8080, "max-loaded-models": 2 }
+}
