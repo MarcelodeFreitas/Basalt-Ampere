@@ -55,7 +55,8 @@ basalt muse qwen4 400k --port 8091
 - Configs are read from `<repo>\configs\*.json`; each file is one profile.
 - A model is matched case-insensitively by the part of the model filename before
   the first `-` (for example `Qwen4` for `Qwen4-35B-A3B-UD-Q4_K_XL.basalt`) or by
-  the full filename stem.
+  the full filename stem. The pack is the last `-`-segment (`NVFP4`, `UD-Q4_K_XL`,
+  `MXFP4`); listing and help show it, e.g. `qwen4 nvfp4 gpu1 400k`.
 - Models are given in file order, which is the gpu order: `basalt start muse qwen4 400k`
   is the dual with Muse on gpu 0 and Qwen4 on gpu 1, while `basalt start qwen4 muse 400k`
   is the dual with Qwen4 on gpu 0 and Muse on gpu 1. `basalt list` shows each
@@ -63,9 +64,10 @@ basalt muse qwen4 400k --port 8091
 - Context comes from each model entry's `max-context` (all entries of a profile
   must share one) and accepts values like `400k`, `400000`, `390625`, `256ki`,
   `0.4m`, or `1mi`.
-- A model may have two profiles, one per gpu. Pin the gpu with `@0` or `@gpu0`:
-  `basalt start qwen4@0 400k` vs `basalt start qwen4@1 400k`; unpinned,
-  `basalt start qwen4 400k` is ambiguous and lists both.
+- A model may have two profiles, one per gpu or one per pack. Pin the gpu with
+  `@0` or `@gpu0` and/or the pack with a `-pack` suffix:
+  `basalt start qwen4-nvfp4@1 400k` vs `basalt start qwen4-q4kxl@1 400k`.
+  Unpinned, `basalt start qwen4@1 400k` is ambiguous and lists both.
 - `basalt default <file>.json` sets the default by file name, as a fallback.
 - Unmatched models, invalid contexts and ambiguous matches print the available
   configs and exit with code 2.

@@ -90,7 +90,21 @@ function Format-Context {
 
 function Format-ConfigLabel {
     param($Entry)
-    return ("{0} {1}" -f $Entry.ModelKey, (Format-Context $Entry.Context))
+    $label = $Entry.ModelKey
+    if ($Entry.PSObject.Properties['Pack'] -and $Entry.Pack) { $label += " $($Entry.Pack)" }
+    return ("{0} {1}" -f $label, (Format-Context $Entry.Context))
+}
+
+# The pack (quantisation) part of a model filename stem: its last '-'-segment,
+# letters/digits only, lowercased, with a leading 'ud' dropped so UD-Q4_K_XL
+# and Q4_K_XL name the same pack. 'Qwen4-35B-A3B-UD-Q4_K_XL' -> 'q4kxl',
+# 'Qwen4-35B-A3B-NVFP4' -> 'nvfp4', 'Mistral-5-Nano-Preview-MXFP4' -> 'mxfp4'.
+function Normalize-PackKey {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    $n = ($Text -replace '[^A-Za-z0-9]', '').ToLowerInvariant()
+    if ($n.StartsWith('ud')) { $n = $n.Substring(2) }
+    return $n
 }
 
 function Get-ConfigEntries {
@@ -121,6 +135,9 @@ function Get-ConfigEntries {
             $leaf = [System.IO.Path]::GetFileName(($modelPath -replace '/', '\'))
             $stem = [System.IO.Path]::GetFileNameWithoutExtension($leaf)
             $key = (($stem -split '-')[0]).ToLowerInvariant()
+            $stemSegs = @($stem -split '-')
+            $pack = if ($stemSegs.Count -gt 1) { Normalize-PackKey $stemSegs[-1] } else { '' }
+            $stemNorm = Normalize-PackKey $stem
             $ctx = [int64]8192
             $ctxProp = $model.PSObject.Properties['max-context']
             if ($null -ne $ctxProp -and $null -ne $ctxProp.Value) {
@@ -138,6 +155,8 @@ function Get-ConfigEntries {
             if ($null -ne $visionProp -and $null -ne $visionProp.Value) { $vision = [string]$visionProp.Value }
             $entries += [pscustomobject]@{
                 ModelKey = $key
+                Pack = $pack
+                StemNorm = $stemNorm
                 ModelStem = $stem
                 Context = $ctx
                 Gpu = $gpu
@@ -181,7 +200,9 @@ function Format-ProfileLabel {
     $parts = @()
     for ($i = 0; $i -lt $Profile.Entries.Count; $i++) {
         $e = $Profile.Entries[$i]
-        $parts += if ($e.Gpu -ne '') { "$($e.ModelKey) gpu$($e.Gpu)" } else { $e.ModelKey }
+        $name = $e.ModelKey
+        if ($e.PSObject.Properties['Pack'] -and $e.Pack) { $name += " $($e.Pack)" }
+        $parts += if ($e.Gpu -ne '') { "$name gpu$($e.Gpu)" } else { $name }
     }
     $ctx = if ($null -ne $Profile.Context) { " $(Format-Context $Profile.Context)" } else { '' }
     return (($parts -join ' + ') + $ctx)
@@ -228,7 +249,9 @@ function Show-ConfigProfiles {
             $parts = @()
             for ($i = 0; $i -lt $p.Entries.Count; $i++) {
                 $e = $p.Entries[$i]
-                if ($e.Gpu -ne '') { $parts += "$($e.ModelKey) gpu$($e.Gpu)" } else { $parts += $e.ModelKey }
+                $name = $e.ModelKey
+                if ($e.PSObject.Properties['Pack'] -and $e.Pack) { $name += " $($e.Pack)" }
+                if ($e.Gpu -ne '') { $parts += "$name gpu$($e.Gpu)" } else { $parts += $name }
             }
             Out-Segment ($parts -join ' + ') -Color White
             if ($null -ne $p.Context) { Out-Segment (" $(Format-Context $p.Context)") -Color Green }
@@ -305,8 +328,9 @@ function Show-ProfilePicker {
 
 function Resolve-ConfigProfile {
     # Model tokens in file order, then a context: 'muse qwen4 400k'.
-    # A token may pin its gpu: 'qwen4@0' (or 'qwen4@gpu0'). Without a pin,
-    # two profiles of one model on different gpus are ambiguous, not guessed.
+    # A token may pin its pack ('qwen4-nvfp4'), its gpu ('qwen4@0' or
+    # 'qwen4@gpu0'), or both ('qwen4-nvfp4@1'). Without a pin, two profiles
+    # of one model on different gpus or packs are ambiguous, not guessed.
     # Returns the profile's first entry; callers use its FullName/FileName.
     param([string[]]$ModelTokens, [string]$ContextArg, [object[]]$Profiles)
     $ctx = ConvertTo-ContextTokens $ContextArg
@@ -319,8 +343,13 @@ function Resolve-ConfigProfile {
         $parts = ([string]$tok).Split('@')
         if ($parts.Count -gt 2 -or $parts[0] -eq '') {
             $lines = @('Available configs:') + @(Get-ConfigLines $Profiles)
-            Fail "Bad model token '$tok'. Use a model name, optionally pinned: qwen4, qwen4@0, qwen4@gpu0." $lines
+            Fail "Bad model token '$tok'. Use a model name, optionally pinned by pack and gpu: qwen4, qwen4-nvfp4, qwen4@1, qwen4-nvfp4@1." $lines
         }
+        # 'qwen4' -> model only; 'qwen4-nvfp4' -> model + pack; the full stem
+        # 'qwen4-35b-a3b-nvfp4' matches on the stem itself. Pack is the
+        # '-'-tail after the model name, normalised the same way as entries.
+        $segs = @($parts[0] -split '-')
+        $pack = if ($segs.Count -gt 1) { Normalize-PackKey ($segs[1..($segs.Count - 1)] -join '-') } else { $null }
         $gpu = $null
         if ($parts.Count -eq 2) {
             if ($parts[1] -match '^gpu(\d+)$') { $gpu = $Matches[1] }
@@ -330,7 +359,7 @@ function Resolve-ConfigProfile {
                 Fail "Bad gpu in '$tok'. Use @0 or @gpu0." $lines
             }
         }
-        $wants += [pscustomobject]@{ Model = $parts[0].ToLowerInvariant(); Gpu = $gpu }
+        $wants += [pscustomobject]@{ Model = $segs[0].ToLowerInvariant(); Pack = $pack; StemNorm = Normalize-PackKey $parts[0]; Gpu = $gpu }
     }
     $hits = @()
     foreach ($p in $Profiles) {
@@ -339,16 +368,17 @@ function Resolve-ConfigProfile {
         for ($i = 0; $i -lt $wants.Count; $i++) {
             if ($p.Entries[$i].ModelKey.ToLowerInvariant() -ne $wants[$i].Model) { $ok = $false; break }
             if ($null -ne $wants[$i].Gpu -and $p.Entries[$i].Gpu -ne $wants[$i].Gpu) { $ok = $false; break }
+            if ($null -ne $wants[$i].Pack -and $wants[$i].Pack -ne $p.Entries[$i].Pack -and $wants[$i].StemNorm -ne $p.Entries[$i].StemNorm) { $ok = $false; break }
         }
         if ($ok) { $hits += $p }
     }
     if ($hits.Count -eq 0) {
         $lines = @('Available configs:') + @(Get-ConfigLines $Profiles)
-        Fail "No config for '$($ModelTokens -join ' ') $ContextArg' ($ctx tokens). Pin a gpu if the model has two: qwen4@0." $lines
+        Fail "No config for '$($ModelTokens -join ' ') $ContextArg' ($ctx tokens). Pin a pack and gpu if the model has two: qwen4-nvfp4@1." $lines
     }
     if ($hits.Count -gt 1) {
         $lines = @("Configs matching '$($ModelTokens -join ' ') $ContextArg':") + @(Get-ConfigLines $hits)
-        Fail "Ambiguous config for '$($ModelTokens -join ' ') $ContextArg'; pin the gpu (qwen4@0 or qwen4@1)." $lines
+        Fail "Ambiguous config for '$($ModelTokens -join ' ') $ContextArg'; pin the pack and gpu (qwen4-nvfp4@1 or qwen4-q4kxl@1)." $lines
     }
     return $hits[0].Entries[0]
 }
@@ -698,7 +728,8 @@ function Show-Usage {
     Out-Header 'Model order is the gpu order:'
     Row 'basalt start muse qwen4 400k' 'dual: muse on gpu 0, qwen4 on gpu 1'
     Row 'basalt start qwen4 muse 400k' 'dual: qwen4 on gpu 0, muse on gpu 1'
-    Row 'basalt start qwen4 400k' 'single model (pin with qwen4@0 / qwen4@1)'
+    Row 'basalt start qwen4 400k' 'single model (pin pack/gpu: qwen4-nvfp4@1)'
+    Row 'basalt start qwen4-nvfp4 400k' 'Qwen4 NVFP4 pack (qwen4-q4kxl is the Q4_K_XL pack)'
     Out-Text ''
     Out-Header 'Examples:'
     Row 'basalt start' 'start the saved default'
