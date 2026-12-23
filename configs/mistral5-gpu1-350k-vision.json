@@ -7,7 +7,7 @@
       "vision": "dynamic",
       "kv": "int8",
       "spec": 4,
-      "max-context": 32768,
+      "max-context": 350000,
       "max-running": 1
     }
   ],

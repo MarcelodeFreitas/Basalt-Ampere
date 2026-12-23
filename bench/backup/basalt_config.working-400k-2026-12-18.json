@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "models/Qwen4-35B-A3B-UD-Q4_K_XL.basalt",
+      "kv": "int8",
+      "drafter": "dflash2",
+      "spec": 8,
+      "max-context": 400000,
+      "vision": "dynamic",
+      "ple-io": "ram"
+    }
+  ],
+  "engine": { "resident-experts": true },
+  "server": { "port": 8080 }
+}
